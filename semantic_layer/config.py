@@ -228,12 +228,19 @@ class SemanticEngine:
         allowlist = self.config.object_keys
         if allowlist:
             raw_objects = self.config.source.describe_many(list(allowlist))
+            # A source that silently omits a requested key must not produce a
+            # seemingly successful partial catalog.
+            missing_keys = set(allowlist) - set(raw_objects)
         else:
             raw_objects = self.config.source.describe_many()
+            missing_keys = set()
 
         # 2. Normalizar cada objeto
         snapshots_objects: Dict[str, ObjectSnapshot] = {}
-        failed: Dict[str, str] = {}
+        failed: Dict[str, str] = {
+            key: "Allowlisted object was not found in source"
+            for key in sorted(missing_keys)
+        }
 
         for key, raw in raw_objects.items():
             try:
@@ -262,6 +269,13 @@ class SemanticEngine:
             report = self._first_sync_report(candidate, publish=publish)
         else:
             report = self._subsequent_sync_report(baseline, candidate, publish=publish)
+
+        # Never publish an incomplete candidate after a missing or invalid
+        # allowlisted object. Keep the active snapshot intact and expose errors.
+        if failed:
+            report["status"] = "failed"
+            report.setdefault("failed", {}).update(failed)
+            return report
 
         # 6. Publicar se solicitado (APENAS UMA VEZ, após o report ser gerado)
         if publish:
