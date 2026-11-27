@@ -1,6 +1,6 @@
 # Plano de Planejamento — Semantic Context Engine como biblioteca
 
-> **Estado:** planejamento arquitetural aguardando revisão do usuário. Este documento não autoriza o Builder a iniciar fases de código.
+> **Estado:** o mantenedor autorizou fechar o MVP inicial no GitHub em 2026-11-27. Trabalho deve ocorrer apenas em `work/structural-hardening`; `main` e PyPI não estão autorizados.
 >
 > **Regra de commits:** commits atômicos, um por item de implementação aprovado, sem `Co-Authored-By`. Mensagens exatas serão definidas quando a fase técnica for autorizada.
 >
@@ -14,9 +14,32 @@
 
 Extrair para uma biblioteca reutilizável a arquitetura da Semantic Layer/SCE que já foi operada em produção e está documentada nos anexos do projeto. A V1 atualmente no repositório é um começo estrutural com FakeSource; ela não representa o sistema completo. A implementação deve preservar evidências e falhas aprendidas, eliminando acoplamento com a aplicação sem inventar decisões ainda abertas.
 
-## Regra para o executor desta etapa
+## Regra para esta etapa
 
-Não implemente código, não publique snapshots e não altere a arquitetura em aberto. Primeiro conduza os gates de planejamento abaixo e mantenha registro de opções, decisão do usuário, evidência e impacto. Depois de cada gate, atualize PRD, plano e checklist. Builder e QA só entram quando o usuário aprovar a arquitetura e o pacote de trabalho correspondente.
+Implementar somente o corte de MVP descrito no PRD; atualizar plano/checklist junto com a implementação. Não publicar snapshots em ambientes do usuário, não publicar no PyPI, não escolher licença/IP/nome público unilateralmente e não alterar `main`. Builder implementa e QA revisa independentemente, com evidência reproduzível.
+
+## Corte de entrega — MVP utilizável no GitHub
+
+### Setup inicial
+
+1. Packaging válido e construível, dependências runtime/dev corretas, instalação limpa do artefato e import público documentado.
+2. Uma configuração mínima clara, validação de erros e `Source` público consistente por chave; provider desconhecido falha explicitamente.
+3. Storage local namespaced com snapshot imutável gravado antes da troca do ponteiro; falha ou candidato incompleto mantém o ativo anterior.
+4. Fluxo estrutural completo: source → dry-run/diff → publish explícito → carregar/inspecionar snapshot; CLI e API chamam a mesma implementação.
+5. Testes de contrato/falha e demo/quickstart funcionando fora do checkout, mais README de limites e extensão de Source.
+
+### Critérios de pronto do MVP
+
+- Consumidor instala wheel, importa API pública e completa o quickstart fora do repositório.
+- Execução repetida sem alteração resulta em `no_changes`; dry-run não grava ativo; publicação grava snapshot e depois ponteiro no namespace correto.
+- Source que omite/falha objeto da allowlist bloqueia publicação e deixa versão/objetos ativos intactos.
+- Implementação de Source de referência não é FakeSource e não depende de warehouse ou credenciais reais; limitações explícitas.
+- Comandos de testes, build e CLI têm resultados verificados e reprodutíveis.
+- QA independente aprova os contratos do MVP. Merge na `main`, licença e publicação pública continuam fora do escopo autorizado.
+
+### Evoluções fora do MVP
+
+LLM/semântica inferida; métricas/fórmulas; relações, hierarquias e fanout; storage cloud e concorrência distribuída; conectores de warehouse; overrides e conflitos avançados; serving/cache/adapters de agente; MCP; diagnosis/evals avançados; paralelismo e aceleração Rust. Reavaliar cada item por demanda e segurança, sem tornar a arquitetura do protótipo uma lista automática de features da biblioteca.
 
 ## Ordem de prioridade para a primeira release pública
 

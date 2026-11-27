@@ -1,6 +1,6 @@
 # PRD — Semantic Context Engine como biblioteca
 
-**Status:** proposta para revisão arquitetural; não autoriza início de implementação além dos gates explicitamente aprovados.
+**Status:** execução do MVP inicial no GitHub autorizada pelo mantenedor em 2026-11-27; isso não autoriza merge na `main`, publicação no PyPI ou definição de licença.
 **Produto:** biblioteca Python independente para compilar, versionar e servir contexto semântico confiável de dados analíticos para agentes.
 **Base de evidência:** decisões, especificação, implementação, diagnóstico, avaliação e protótipo de produção anexados pelo usuário. Números de produção são evidência do sistema de origem, não promessa de resultado da biblioteca.
 **Diretriz de release:** `SCE_LIBRARY_RELEASE_GUIDELINES.md` v1.0, lido integralmente em 2026-11-27. Esse guia é referência permanente para decisões futuras, junto dos requisitos funcionais e decisões da SCE.
@@ -14,6 +14,12 @@ O produto separa publicação e runtime. Um processo autorizado compila e public
 O primeiro incremento existente neste repositório é apenas o início da camada estrutural. Ele prova alguns fluxos básicos de sync, diff e allowlist sobre FakeSource e storage local. Não constitui a implementação completa da V1 definida nos anexos: faltam contratos finais, storage com garantias, fontes, enriquecimento, relações, serving, integrações, diagnóstico e eval. A documentação deve evitar sugerir paridade com o sistema de produção.
 
 O diagnóstico de release mostra que o estado local ainda não é empacotável: `pyproject.toml` falha no parse TOML; o símbolo `SemanticEngine` não está exportado no pacote raiz; o exemplo de diff falha ao publicar; e a asserção de dry-run atual verifica um path diferente daquele lido pelo registry. A primeira release deve partir de um vertical slice funcional testado após instalar wheel/sdist, não de uma tentativa de empacotar toda a arquitetura nem de publicar apenas o scaffold.
+
+### Corte do MVP inicial no GitHub
+
+O MVP desta etapa é uma biblioteca estrutural utilizável por um desenvolvedor que implemente/adapte uma `Source`: configurar uma allowlist, ler metadados, normalizar e comparar snapshots, executar dry-run, publicar explicitamente em storage local namespaced, carregar o snapshot e inspecionar o resultado pela API pública. O caminho deve funcionar a partir de uma instalação construída, fora do checkout. Um adapter falso é apenas fixture/demo; a documentação deve declarar que nenhum conector de warehouse é incluído nesta fatia. A fonte extensível tem de ser um contrato público coerente e exercitado com uma implementação controlada não baseada em FakeSource.
+
+O MVP não promete a SCE completa de produção nem constitui release pública. Enriquecimento LLM, fórmula confiável, relações validadas, backends cloud, overrides avançados, runtime/adapters de framework, diagnóstico, métricas, performance/Rust e publicação no PyPI são evoluções ou gates posteriores. Antes de release pública ainda são obrigatórios, entre outros, decisão de licença/IP, nome/import/distribuição, compatibilidade de snapshots, revisão de segurança, CI e release engineering protegido.
 
 ## 2. Problema e oportunidade
 

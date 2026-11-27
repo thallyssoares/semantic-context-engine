@@ -2,6 +2,25 @@
 
 Marque `[x]` somente depois de evidência revisável. Basear decisões de release em `SCE_LIBRARY_RELEASE_GUIDELINES.md`; auditoria atual em `release-diagnostic.md`. Este checklist cobre planejamento e gates; não é autorização para publicar no PyPI.
 
+## MVP inicial autorizado — branch `work/structural-hardening`
+
+- [ ] **Packaging e uso fora do checkout**: TOML parseável; build wheel/sdist; dependências runtime/dev corretas; import público; instalar artefato em venv limpo e executar quickstart.
+- [ ] **Source extensível coerente**: protocolo único por chave/FQN; implementação de referência não FakeSource; unknown provider falha; testar allowlist e omissões.
+- [ ] **Storage local íntegro**: namespacing uniforme; persistir snapshot imutável antes do active pointer; dry-run sem escrita; publish idempotente; falha mantém ativo.
+- [ ] **Vertical estrutural**: API e CLI usam mesmos serviços; relatório/diff, publish e load/inspect demonstrados ponta a ponta.
+- [ ] **Docs de adoção**: README/quickstart em inglês, extensão custom Source, limites explícitos (sem conector warehouse nesta fase).
+- [ ] **QA e evidência**: comandos limpos de teste/build/smoke; revisão independente; nenhum arquivo de produção, segredo ou licença inventada.
+- [ ] **GitHub**: sincronizar somente na branch autorizada; confirmar commit remoto. Não mergear em `main` nem publicar no PyPI.
+
+## Evoluções posteriores ao MVP
+
+- [ ] Enriquecimento LLM, grão, famílias de coluna, fórmulas e proveniência.
+- [ ] Relações, cardinalidade/fanout, hierarquias e overrides semânticos.
+- [ ] Conectores reais de warehouse, AST SQL seguro, limites de custo e storage cloud.
+- [ ] Serving/cache, integrações de framework/MCP e diagnóstico/evals de produto.
+- [ ] Otimização, paralelismo ou Rust apenas após profiling de workload real.
+- [ ] Gates públicos de release: licença/IP, nome/import e versionamento, CI/security review, wheel/sdist auditados, publicação OIDC com aprovação específica.
+
 ## Revisão e decisão arquitetural
 
 - [ ] **Gate 0 — Congelar baseline e decisões abertas**
