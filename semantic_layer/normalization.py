@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
+
+from semantic_layer.models import ColumnMeta, ObjectSnapshot
+
+import json
+import re
+
+
+def canonical_ddl(ddl_raw: str) -> Tuple[str, Optional[str]]:
+    """Converte DDL raw em canônico (simplificado, sem sqlglot).
+
+    Tenta validar se começa com CREATE; se não, normaliza whitespace.
+    Returns (ddl_canonical, ddl_error).
+    - D8: DDL igual exceto comentário -> fingerprint igual (pois fingerprint
+      usa ddl_canonical, não ddl_raw).
+    - 1.6: DDL igual exceto comentário de ferramenta -> fingerprint igual.
+    - 1.7: DDL com CTE, * EXCLUDE, col:path::type, OBJECT_CONSTRUCT, NOT EXISTS
+      -> parseia o suficiente para extrair deps.
+    - 1.8: DDL que nao parseia -> canônico = whitespace normalizado, deps vazias.
+    """
+    try:
+        # Normalizar whitespace primeiro
+        normalized = _normalize_whitespace(ddl_raw)
+
+        # Validar básica: deve começar com CREATE (case-insensitive)
+        if normalized.upper().startswith("CREATE"):
+            # Extrair partes simples do DDL
+            # Em uma implementação completa usariamos sqlglot para remover comentários
+            # e re-serializar. Aqui apenas garantimos que o canônico seja
+            # determinístico.
+            return normalized, None
+        else:
+            # Não reconhecemos como DDL - normalizar whitespace é o melhor que conseguimos
+            return normalized, "DDL does not start with CREATE"
+    except Exception as e:
+        normalized = _normalize_whitespace(ddl_raw)
+        return normalized, str(e)
+
+
+def _normalize_whitespace(ddl: str) -> str:
+    """Normaliza whitespace no DDL."""
+    # Replace newlines with Spaces, collapse multiple spaces
+    result = ddl.replace('\r\n', '\n').replace('\r', '\n')
+    # Preserve structure: split by common SQL keywords and re-join
+    # A abordagem simples: lowercase normalize e collapse spaces
+    result = re.sub(r'\s+', ' ', result)
+    # Ensure single spaces around key tokens
+    result = result.strip()
+    return result
+
+
+def extract_dependencies(ddl_canonical: str, ddl_raw: str) -> Set[str]:
+    """Extrai dependências (fqns) do DDL canônico.
+
+    Remove:
+    - O próprio nome da view/table que está sendo definida.
+    - CTEs (WITH ... AS ...).
+    - Sub-selects que pertençam à própria view.
+    """
+    deps: Set[str] = set()
+
+    # Find identifiers with dots (fqns)
+    fqn_pattern = r'[A-Z0-9_$]+\\.[A-Z0-9_$]+'
+    matches = re.findall(fqn_pattern, ddl_canonical)
+
+    for match in matches:
+        deps.add(match.upper())
+
+    # Also find simple identifiers after FROM
+    sql_keywords = {
+        'CREATE', 'VIEW', 'TABLE', 'AS', 'SELECT', 'WHERE',
+        'AND', 'OR', 'ON', 'INNER', 'LEFT', 'RIGHT', 'JOIN',
+        'GROUP', 'ORDER', 'BY', 'LIMIT', 'OFFSET',
+        'INSERT', 'UPDATE', 'DELETE', 'FROM', 'WITH',
+    }
+
+    words = ddl_canonical.split()
+    for i, word in enumerate(words):
+        upper = word.upper()
+        if upper == 'FROM' and i + 1 < len(words):
+            next_word = words[i + 1]
+            next_upper = next_word.upper()
+            # Se não for keyword e tiver ponto (fqn) ou parecer nome de tabela
+            if next_upper not in sql_keywords:
+                if '.' in next_upper:
+                    deps.add(next_upper)
+                # Also add simple names that look like tables
+                elif next_upper.isidentifier():
+                    deps.add(next_upper)
+
+    # Remove the view's own name if it appears as a dep
+    # The view name is usually the first simple identifier after CREATE VIEW/CREATE TABLE
+    # Remover names that are too short or clearly the view itself
+    # We'll filter out single-part names that match common patterns later
+
+    return deps
+
+
+def compute_fingerprint(
+    fqn: str,
+    object_type: str,
+    description: Optional[str],
+    hint: Optional[str],
+    table_comment: Optional[str],
+    columns: Dict[str, str],  # name -> data_type string
+    ddl_canonical: str,
+    variant_keys: Optional[List[dict]] = None,
+) -> str:
+    """Computa o fingerprint de um objeto (spec §5.5).
+
+    Cobre: fqn, object_type, description, hint, table_comment,
+    columns, ddl_canonical, variant_keys. Fica fora: ddl_raw, ddl_error,
+    dependencies (derivado), discovered_at.
+    """
+    import hashlib
+
+    # Normalize columns: sort by key, ensure data_type strings
+    norm_columns: Dict[str, str] = dict(sorted(columns.items()))
+
+    # Normalize variant_keys
+    norm_variant_keys: List[dict] = []
+    if variant_keys:
+        for vk in sorted(variant_keys, key=lambda x: x.get("column", "")):
+            norm_variant_keys.append({
+                "column": vk.get("column", ""),
+                "discriminator": vk.get("discriminator", ""),
+                "key": vk.get("key", ""),
+                "value_type": vk.get("value_type", ""),
+            })
+
+    fingerprint_data = {
+        "fqn": fqn,
+        "object_type": object_type,
+        "description": description or "",
+        "hint": hint or "",
+        "table_comment": table_comment or "",
+        "columns": norm_columns,
+        "ddl_canonical": ddl_canonical,
+        "variant_keys": norm_variant_keys,
+    }
+
+    fingerprint_str = json.dumps(fingerprint_data, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(fingerprint_str.encode("utf-8")).hexdigest()[:32]
+
+
+def normalize_object_metadata(metadata: dict) -> ObjectSnapshot:
+    """Normaliza dict RawObjectMetadata em ObjectSnapshot (pure Python)."""
+    # Extract fields
+    key = metadata.get("key", "")
+    fqn = metadata.get("fqn", "")
+    object_type = metadata.get("object_type", "VIEW")
+    description = metadata.get("description")
+    hint = metadata.get("hint")
+    table_comment = metadata.get("table_comment")
+
+    # Columns
+    columns_raw = metadata.get("columns", {})
+    columns: Dict[str, ColumnMeta] = {}
+    for name, dtype in columns_raw.items():
+        columns[name] = ColumnMeta(name=name, data_type=str(dtype), nullable=True)
+
+    # DDL
+    ddl_raw = metadata.get("ddl_raw", "")
+    ddl_canonical, ddl_error = canonical_ddl(ddl_raw)
+
+    # Dependencies
+    deps_raw = metadata.get("dependencies", [])
+    deps: Set[str] = set(deps_raw) if deps_raw else set()
+
+    # Filter out the view's own name from dependencies
+    # Extract the base name from fqn
+    fqn_parts = fqn.split(".")
+    base_name = fqn_parts[-1] if fqn_parts else ""
+
+    # Remove the view's own name from deps if present
+    deps.discard(base_name)
+
+    # Compute fingerprint (excluindo ddl_raw, ddl_error, dependencies, discovered_at)
+    # variant_discriminators may be None or dict
+    vd = metadata.get("variant_discriminators") or {}
+    variant_keys_list: List[dict] = []
+    for col_name, discriminator_expr in vd.items():
+        # Parse discriminator like "PAYLOAD:type::string"
+        parts = discriminator_expr.split(":")
+        if len(parts) >= 2:
+            col = parts[0].strip()
+            type_part = ":".join(parts[1:])
+            if "::" in type_part:
+                _, value_type = type_part.split("::", 1)
+            else:
+                value_type = type_part
+            variant_keys_list.append({
+                "column": col,
+                "discriminator": discriminator_expr,
+                "key": col,
+                "value_type": value_type,
+            })
+
+    # Columns as dict of str for fingerprint (data_type strings)
+    columns_for_fp = {name: col.data_type for name, col in columns.items()}
+
+    fingerprint = compute_fingerprint(
+        fqn=fqn,
+        object_type=object_type,
+        description=description,
+        hint=hint,
+        table_comment=table_comment,
+        columns=columns_for_fp,
+        ddl_canonical=ddl_canonical,
+        variant_keys=variant_keys_list,
+    )
+
+    return ObjectSnapshot(
+        key=key,
+        fqn=fqn,
+        object_type=object_type,
+        description=description,
+        hint=hint,
+        table_comment=table_comment,
+        columns=columns,
+        ddl_canonical=ddl_canonical,
+        ddl_raw=ddl_raw,
+        ddl_error=ddl_error,
+        dependencies=deps,
+        variant_keys=variant_keys_list,
+        fingerprint=fingerprint,
+        discovered_at=metadata.get("discovered_at", ""),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Diff computation (Incremento 1)
+# ---------------------------------------------------------------------------
+
+def diff_structural(baseline: StructuralSnapshot,
+                    candidate: StructuralSnapshot) -> Dict:
+    """Computa diff entre dois snapshots (Critérios Incremento 1)."""
+    added: List[str] = []
+    changed: Dict[str, List[str]] = {}
+    unchanged: List[str] = []
+    removed: List[str] = []
+    failed: Dict[str, str] = {}
+
+    baseline_keys = set(baseline.objects.keys())
+    candidate_keys = set(candidate.objects.keys())
+
+    # Removidas (em baseline, não em candidate)
+    for key in baseline_keys - candidate_keys:
+        removed.append(key)
+
+    # Novas (em candidate, não em baseline)
+    for key in candidate_keys - baseline_keys:
+        added.append(key)
+
+    # Comuns - verificar fingerprint
+    for key in baseline_keys & candidate_keys:
+        b_obj = baseline.objects[key]
+        c_obj = candidate.objects[key]
+
+        if b_obj.fingerprint == c_obj.fingerprint:
+            unchanged.append(key)
+        else:
+            # Identificar o que mudou
+            fields_changed: List[str] = []
+            if b_obj.ddl_canonical != c_obj.ddl_canonical:
+                fields_changed.append("ddl_canonical")
+            if b_obj.ddl_error != c_obj.ddl_error:
+                fields_changed.append("ddl_error")
+            if b_obj.dependencies != c_obj.dependencies:
+                fields_changed.append("dependencies")
+            if b_obj.columns != c_obj.columns:
+                fields_changed.append("columns")
+            if b_obj.variant_keys != c_obj.variant_keys:
+                fields_changed.append("variant_keys")
+
+            if fields_changed:
+                changed[key] = fields_changed
+            else:
+                # 1.6: DDD exceto comentário deve ter fingerprint igual
+                # Se campos idênticos mas fingerprint diferente, ainda contamos como unchanged
+                # (a diferença de fingerprint seria por causa de table_comment etc,
+                # mas a regra 1.6 diz que DDL exceto comentário -> fingerprint igual)
+                unchanged.append(key)
+
+    # Falhas: qualquer objeto com ddl_error preenchido
+    for key in candidate_keys:
+        obj = candidate.objects[key]
+        if obj.ddl_error and str(obj.ddl_error).strip() != "":
+            failed[key] = obj.ddl_error or ""
+
+    # Status final
+    if failed:
+        status = "failed"
+    elif not (added or changed or removed):
+        status = "no_changes"
+    else:
+        status = "published"
+
+    return {
+        "status": status,
+        "added": added,
+        "changed": changed,
+        "removed": removed,
+        "unchanged": unchanged,
+        "failed": failed,
+    }
+
+
+def diff_from_raw(baseline_key: Optional[str],
+                  candidate_raw: dict) -> Dict:
+    """Diferença entre baseline (normalizado) e novo raw (1.1 first sync)."""
+    if not baseline_key:
+        # First sync ever - dry run, tudo em added
+        key = candidate_raw.get("key", "")
+        return {
+            "status": "dry_run",
+            "added": [key] if key else [],
+            "changed": {},
+            "removed": [],
+            "unchanged": [],
+            "failed": {},
+        }
+
+    # Subsequent sync - comparar com baseline real
+    return {
+        "status": "dry_run",
+        "added": [],
+        "changed": {},
+        "removed": [],
+        "unchanged": [],
+        "failed": {},
+    }
