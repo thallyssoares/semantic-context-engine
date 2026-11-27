@@ -44,6 +44,11 @@ def get_isolated_engine_with_cfg(cfg):
     return engine, base_dir
 
 
+def active_path(base_dir):
+    """Retorna o ponteiro ativo no namespace configurado pelo demo."""
+    return os.path.join(base_dir, "demo", "active.json")
+
+
 def test_11_first_sync_dry_run():
     """1.1: first sync, no active, publish=False -> dry_run, tudo em added, nenhum ponteiro criado.
 
@@ -57,8 +62,7 @@ def test_11_first_sync_dry_run():
     # Added deve ter os 3 objetos
     assert len(report["added"]) == 3, f"Expected 3 added, got {len(report['added'])}"
     # active.json NÃO deve existir no storage isolado (publish=False não persiste)
-    active_path = os.path.join(base_dir, "active.json")
-    assert not os.path.exists(active_path), "active.json should NOT exist after dry-run (publish=False)"
+    assert not os.path.exists(active_path(base_dir)), "active.json should NOT exist after dry-run (publish=False)"
     print("  ✓ 1.1 PASS: first sync dry-run, active.json inexistente")
     shutil.rmtree(base_dir)
 
@@ -69,12 +73,16 @@ def test_12_idempotence():
 
     # First sync with publish
     report1 = engine.sync(publish=True)
-    assert report1["status"] in ("published", "no_changes"), f"Expected published/no_changes, got {report1['status']}"
+    assert report1["status"] == "published", f"Expected published, got {report1['status']}"
+    active_before = engine._registry.load_active()
+    assert active_before is not None, "first publish must create an active snapshot"
 
     # Second sync with publish
     report2 = engine.sync(publish=True)
     assert report2["status"] == "no_changes", f"Expected no_changes, got {report2['status']}"
     assert report2["added"] == [], f"Expected empty added, got {report2['added']}"
+    active_after = engine._registry.load_active()
+    assert active_after.version == active_before.version, "idempotent sync must keep the active version"
     print("  ✓ 1.2 PASS: idempotência")
     shutil.rmtree(base_dir)
 
@@ -105,6 +113,8 @@ def test_13_diff_new_object():
     time.sleep(1)  # snapshot versions currently have one-second resolution
     reduced_warehouse = {key: value for key, value in warehouse.items() if key != "metas_mensais"}
     engine.config.source = FakeSource(reduced_warehouse)
+    # Removing a catalog entry is an explicit allowlist change, not source drift.
+    engine.config.object_keys = ("vendas_diarias", "lojas")
     second = engine.sync(publish=True)
 
     assert second["status"] == "published"
@@ -135,20 +145,101 @@ def test_14_allowlist_filtering():
     # Cria engine com a config modificada
     engine, base_dir = get_isolated_engine_with_cfg(cfg)
     
-    # Sync deve descobrir apenas a key allowlist
+    # Sync deve descobrir exatamente a key allowlist
     report = engine.sync(publish=False)
     added = report.get("added", [])
-    # Apenas 'vendas_diárias' deve estar em added
-    assert 'vendas_diarias' in added, f"Expected 'vendas_diarias' in added, got {added}"
-    # Outras keys não devem aparecer
-    assert 'lojas' not in added, f"Expected 'lojas' NOT in added, got {added}"
-    assert 'metas_mensais' not in added, f"Expected 'metas_mensais' NOT in added, got {added}"
+    assert set(added) == {"vendas_diarias"}, f"Expected only allowlisted key, got {added}"
+    assert report.get("failed") == {}, f"Allowlisted object unexpectedly failed: {report.get('failed')}"
     print(f"  1.4 allowlist partial: added={added} (apenas vendas_diarias)")
     
     # Verify active.json doesn't exist after dry-run (publish=False)
-    active_path = os.path.join(base_dir, "active.json")
-    assert not os.path.exists(active_path), "active.json should NOT exist after dry-run (publish=False)"
+    assert not os.path.exists(active_path(base_dir)), "active.json should NOT exist after dry-run (publish=False)"
     shutil.rmtree(base_dir)
+
+
+def test_15_public_sync_adds_new_allowlisted_object():
+    """Public sync reports an added object and preserves each unchanged timestamp."""
+    engine, base_dir = get_isolated_engine()
+    engine.config.object_keys = ("vendas_diarias", "lojas")
+
+    first = engine.sync(publish=True)
+    assert first["status"] == "published"
+    baseline = engine._registry.load_active()
+    original_times = {key: baseline.objects[key].discovered_at for key in baseline.objects}
+
+    # Versions have one-second resolution in the current implementation.
+    import time
+    time.sleep(1)
+    engine.config.object_keys = ("vendas_diarias", "lojas", "metas_mensais")
+    second = engine.sync(publish=True)
+
+    assert second["status"] == "published"
+    assert second["added"] == ["metas_mensais"]
+    assert second["removed"] == []
+    assert set(second["unchanged"]) == {"vendas_diarias", "lojas"}
+    active = engine._registry.load_active()
+    for key in second["unchanged"]:
+        assert active.objects[key].discovered_at == original_times[key], (
+            f"discovered_at changed for unchanged {key}"
+        )
+    assert "metas_mensais" in active.objects
+    print("  ✓ 1.5 PASS: public sync adds allowlisted object; unchanged timestamps preserved")
+    shutil.rmtree(base_dir)
+
+
+def test_16_missing_allowlisted_object_keeps_active_snapshot():
+    """A partial source result fails closed and cannot replace the active snapshot."""
+    from copy import deepcopy
+    from semantic_layer.sources.fake import FakeSource
+
+    engine, base_dir = get_isolated_engine()
+    first = engine.sync(publish=True)
+    assert first["status"] == "published"
+    active_before = engine._registry.load_active()
+
+    incomplete = deepcopy(FakeSource()._warehouse)
+    incomplete.pop("metas_mensais")
+    engine.config.source = FakeSource(incomplete)
+    report = engine.sync(publish=True)
+
+    assert report["status"] == "failed"
+    assert report["failed"] == {
+        "metas_mensais": "Allowlisted object was not found in source"
+    }
+    active_after = engine._registry.load_active()
+    assert active_after.version == active_before.version
+    assert set(active_after.objects) == set(active_before.objects)
+    print("  ✓ 1.6 PASS: missing allowlisted object fails without replacing active snapshot")
+    shutil.rmtree(base_dir)
+
+
+def test_17_fqn_and_object_type_changes_reported_by_public_sync():
+    """Fields included in the fingerprint are surfaced by the public sync report."""
+    from copy import deepcopy
+    from semantic_layer.sources.fake import FakeSource
+
+    for field, value, expected in (
+        ("fqn", "DEMO.GOLD.VW_VENDAS_DIARIAS_V2", "fqn"),
+        ("object_type", "TABLE", "object_type"),
+    ):
+        engine, base_dir = get_isolated_engine()
+        engine.config.object_keys = ("vendas_diarias",)
+        original = deepcopy(FakeSource()._warehouse)
+        engine.config.source = FakeSource(original)
+        first = engine.sync(publish=True)
+        assert first["status"] == "published"
+
+        import time
+        time.sleep(1)
+        updated = deepcopy(original)
+        updated["vendas_diarias"][field] = value
+        engine.config.source = FakeSource(updated)
+        report = engine.sync(publish=False)
+
+        assert report["status"] == "published"
+        assert report["changed"] == {"vendas_diarias": [expected]}
+        print(f"  ✓ 1.7 PASS: public sync reports {expected} change")
+        shutil.rmtree(base_dir)
 
 
 def run_all_tests():
@@ -162,6 +253,9 @@ def run_all_tests():
     test_12_idempotence()
     test_13_diff_new_object()
     test_14_allowlist_filtering()
+    test_15_public_sync_adds_new_allowlisted_object()
+    test_16_missing_allowlisted_object_keeps_active_snapshot()
+    test_17_fqn_and_object_type_changes_reported_by_public_sync()
 
     print()
     print("=" * 60)
