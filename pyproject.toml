@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "semantic-layer"
+version = "0.1.0"
+description = "Semantic layer for AI agents - deterministic structural compilation"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.0",
+    "sqlglot>=2.0",
+    "pyyaml>=6.0",
+]
+devdependencies = {
+    "pytest": ">=7.0",
+    "pytest-mock": ">=3.0",
+}
+
+[project.scripts]
+semantic = "semantic_layer.cli:main"
+
+[tool.pytest.ini_options]
+test_paths = ["tests"]
+rootdir = "."
