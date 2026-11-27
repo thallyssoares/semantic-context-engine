@@ -1,0 +1,21 @@
+# semantic.yaml - configuração de exemplo para a semantic layer
+namespace: demo
+source:
+  type: fake
+  # A allowlist é definida pelos 'key' dos objects abaixo
+objects:
+  - key: vendas_diarias
+    fqn: DEMO.GOLD.VW_VENDAS_DIARIAS
+    description: "Vendas por dia, loja e produto"
+    hint: "Use para receita e unidades"
+  - key: lojas
+    fqn: DEMO.GOLD.VW_LOJAS
+    description: "Dimensão de loja"
+    hint: "Use para informações de loja"
+  - key: metas_mensais
+    fqn: DEMO.GOLD.VW_METAS_MENSAIS
+    description: "Metas mensais por loja e produto"
+    hint: "Use para comparação de meta vs receita"
+storage:
+  type: local
+  uri: ~/.semantic_layer/demo
