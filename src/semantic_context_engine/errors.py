@@ -53,6 +53,11 @@ def safe_error_label(exc: BaseException) -> str:
     for error_type, label in labels:
         if isinstance(exc, error_type):
             return label
+    # Validation failures from Pydantic and the domain's pure validators often
+    # carry the offending column/value in their message. Keep the category
+    # useful without reflecting that untrusted detail into reports.
+    if isinstance(exc, ValueError):
+        return "validation_failed"
     return "operation_failed"
 
 

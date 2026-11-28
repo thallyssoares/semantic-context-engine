@@ -247,7 +247,44 @@ def test_sync_sanitizes_semantic_validation_errors_derived_from_provider_output(
         llm=llm,
     ).sync(enrich=True)
     assert report["status"] == "failed"
-    assert report["enrichment_failed"]["vendas_diarias"] == "operation_failed"
+    assert report["enrichment_failed"]["vendas_diarias"] == "validation_failed"
+    assert SECRET not in repr(report)
+
+
+def test_sync_reports_invalid_provider_column_as_sanitized_validation_category():
+    storage = MemoryStorage()
+    cfg = SemanticConfig(
+        {
+            "namespace": "provider-invalid-column-boundary",
+            "source": {"type": "fake"},
+            "storage": {"uri": "memory://"},
+            "objects": [{"key": "vendas_diarias", "fqn": "DEMO.GOLD.VW_VENDAS_DIARIAS"}],
+        }
+    )
+    llm = DeterministicFakeLLM(
+        {
+            "families": {
+                "columns": [
+                    {
+                        "name": SECRET,
+                        "family": "sales",
+                        "role": "dimension",
+                        "description": "safe",
+                        "recompute_from": [],
+                        "evidence": "test",
+                    }
+                ]
+            }
+        }
+    )
+    report = SemanticEngine(
+        cfg,
+        registry=Registry(storage, cfg.namespace),
+        source=FakeSource(),
+        llm=llm,
+    ).sync(enrich=True)
+    assert report["status"] == "failed"
+    assert report["enrichment_failed"]["vendas_diarias"] == "validation_failed"
     assert SECRET not in repr(report)
 
 
@@ -286,3 +323,15 @@ def test_sync_sanitizes_override_storage_failures_in_relationship_report():
         "Could not load relationship overrides (storage_unavailable)"
     )
     assert SECRET not in repr(report)
+
+
+def test_as_tool_sanitizes_override_storage_exception():
+    class BrokenOverrideStorage(MemoryStorage):
+        def read_text(self, key):
+            raise OSError(SECRET)
+
+    view = RuntimeView(BrokenOverrideStorage(), "safe-override-tool", ttl_seconds=0)
+    result = view.as_tool()()
+    assert result["status"] == "unavailable"
+    assert "storage_unavailable" in result["data"]["motivo"]
+    assert SECRET not in repr(result)

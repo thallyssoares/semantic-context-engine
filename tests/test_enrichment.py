@@ -168,7 +168,7 @@ def test_invalid_column_reference_blocks_enriched_publish(tmp_path):
         engine = SemanticEngine(cfg, registry=registry, source=DuckDBSource(conn, objects), llm=llm)
         report = engine.sync(publish=True, enrich=True)
         assert report["status"] == "failed", report
-        assert report["enrichment_failed"]["sales"] == "operation_failed", report
+        assert report["enrichment_failed"]["sales"] == "validation_failed", report
         assert registry.load_active() is None
     finally:
         conn.close()
