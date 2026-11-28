@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Dict, Tuple, List
+from typing import Dict, List, Optional, Tuple
 
 from semantic_layer.models import (
     ObjectSnapshot, ColumnMeta, VariantKey,
@@ -16,13 +16,16 @@ class Source(ABC):
     """
 
     @abstractmethod
-    def describe(self, fqn: str) -> dict:
-        """Descreve um objeto identificado pelo fully-qualified name.
+    def describe(self, key: str) -> dict:
+        """Descreve um objeto identificado pela key canônica.
+
+        Args:
+            key: key canônica do objeto (ex.: 'vendas_diarias').
 
         Returns a dict with keys: key, fqn, object_type, description, hint,
         table_comment, columns (name->data_type strings), ddl_raw,
         dependencies (list), variant_discriminators (dict column->expr).
-        Subclasses should raise KeyError if the fqn is not in the allowlist.
+        Subclasses should raise KeyError if the key is not in the allowlist.
         """
 
     @abstractmethod
@@ -31,10 +34,21 @@ class Source(ABC):
 
     @abstractmethod
     def all_fqns(self) -> Tuple[str, ...]:
-        """Retorna todos os fqns conhecidos por esta source."""
+        """Retorna todos os fqns conhecidos por esta source.
 
-    def describe_many(self, fqns: Optional[List[str]] = None) -> Dict[str, dict]:
-        """Descreve múltiplos objetos. Se fqns for None, descreve todos da allowlist."""
-        if fqns is None:
-            fqns = list(self.all_fqns())
-        return {fqn: self.describe(fqn) for fqn in fqns}
+        Apenas metadados auxiliares; o engine opera pelas keys canônicas.
+        """
+
+    def describe_many(self, keys: Optional[List[str]] = None) -> Dict[str, dict]:
+        """Descreve múltiplos objetos pelas keys canônicas.
+
+        Se keys for None, descreve todas da allowlist.
+        Keys fora da allowlist falham; não são silenciosamente descartadas.
+        """
+        if keys is None:
+            keys = list(self.allowlist())
+        allowed = set(self.allowlist())
+        unexpected = set(keys) - allowed
+        if unexpected:
+            raise KeyError(f"Keys outside source allowlist: {', '.join(sorted(unexpected))}")
+        return {k: self.describe(k) for k in keys}

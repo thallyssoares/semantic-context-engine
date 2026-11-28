@@ -9,31 +9,15 @@ import re
 
 
 def canonical_ddl(ddl_raw: str) -> Tuple[str, Optional[str]]:
-    """Converte DDL raw em canônico (simplificado, sem sqlglot).
-
-    Tenta validar se começa com CREATE; se não, normaliza whitespace.
-    Returns (ddl_canonical, ddl_error).
-    - D8: DDL igual exceto comentário -> fingerprint igual (pois fingerprint
-      usa ddl_canonical, não ddl_raw).
-    - 1.6: DDL igual exceto comentário de ferramenta -> fingerprint igual.
-    - 1.7: DDL com CTE, * EXCLUDE, col:path::type, OBJECT_CONSTRUCT, NOT EXISTS
-      -> parseia o suficiente para extrair deps.
-    - 1.8: DDL que nao parseia -> canônico = whitespace normalizado, deps vazias.
-    """
+    """Return comment-free canonical SQL, preserving raw text on parse failure."""
     try:
-        # Normalizar whitespace primeiro
-        normalized = _normalize_whitespace(ddl_raw)
+        import sqlglot
+        from sqlglot import exp
 
-        # Validar básica: deve começar com CREATE (case-insensitive)
-        if normalized.upper().startswith("CREATE"):
-            # Extrair partes simples do DDL
-            # Em uma implementação completa usariamos sqlglot para remover comentários
-            # e re-serializar. Aqui apenas garantimos que o canônico seja
-            # determinístico.
-            return normalized, None
-        else:
-            # Não reconhecemos como DDL - normalizar whitespace é o melhor que conseguimos
-            return normalized, "DDL does not start with CREATE"
+        expression = sqlglot.parse_one(ddl_raw)
+        if expression is None or not isinstance(expression, exp.Create):
+            raise ValueError("DDL is not a CREATE statement")
+        return expression.sql(comments=False), None
     except Exception as e:
         normalized = _normalize_whitespace(ddl_raw)
         return normalized, str(e)
@@ -107,6 +91,7 @@ def compute_fingerprint(
     columns: Dict[str, str],  # name -> data_type string
     ddl_canonical: str,
     variant_keys: Optional[List[dict]] = None,
+    declared_constraints: Optional[List[dict]] = None,
 ) -> str:
     """Computa o fingerprint de um objeto (spec §5.5).
 
@@ -139,6 +124,7 @@ def compute_fingerprint(
         "columns": norm_columns,
         "ddl_canonical": ddl_canonical,
         "variant_keys": norm_variant_keys,
+        "declared_constraints": declared_constraints or [],
     }
 
     fingerprint_str = json.dumps(fingerprint_data, sort_keys=True, separators=(",", ":"))
@@ -147,16 +133,26 @@ def compute_fingerprint(
 
 def normalize_object_metadata(metadata: dict) -> ObjectSnapshot:
     """Normaliza dict RawObjectMetadata em ObjectSnapshot (pure Python)."""
+    if not isinstance(metadata, dict):
+        raise TypeError("Object metadata must be a mapping")
     # Extract fields
     key = metadata.get("key", "")
     fqn = metadata.get("fqn", "")
     object_type = metadata.get("object_type", "VIEW")
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError("Object metadata requires a non-empty canonical key")
+    if not isinstance(fqn, str) or not fqn.strip():
+        raise ValueError(f"Object {key!r} requires a non-empty FQN")
+    if not isinstance(object_type, str) or not object_type.strip():
+        raise ValueError(f"Object {key!r} requires a non-empty object_type")
     description = metadata.get("description")
     hint = metadata.get("hint")
     table_comment = metadata.get("table_comment")
 
     # Columns
     columns_raw = metadata.get("columns", {})
+    if not isinstance(columns_raw, dict) or not columns_raw:
+        raise ValueError(f"Object {key!r} requires a non-empty columns mapping")
     columns: Dict[str, ColumnMeta] = {}
     for name, dtype in columns_raw.items():
         columns[name] = ColumnMeta(name=name, data_type=str(dtype), nullable=True)
@@ -164,6 +160,12 @@ def normalize_object_metadata(metadata: dict) -> ObjectSnapshot:
     # DDL
     ddl_raw = metadata.get("ddl_raw", "")
     ddl_canonical, ddl_error = canonical_ddl(ddl_raw)
+    # A connector may deliberately omit DDL when permissions prevent reading it.
+    # Preserve that source diagnostic instead of replacing it with the generic
+    # validation error produced for an empty string.
+    source_ddl_error = metadata.get("ddl_error")
+    if source_ddl_error:
+        ddl_error = str(source_ddl_error)
 
     # Dependencies
     deps_raw = metadata.get("dependencies", [])
@@ -180,8 +182,14 @@ def normalize_object_metadata(metadata: dict) -> ObjectSnapshot:
     # Compute fingerprint (excluindo ddl_raw, ddl_error, dependencies, discovered_at)
     # variant_discriminators may be None or dict
     vd = metadata.get("variant_discriminators") or {}
+    if not isinstance(vd, dict):
+        raise ValueError(f"Object {key!r} variant_discriminators must be a mapping")
     variant_keys_list: List[dict] = []
     for col_name, discriminator_expr in vd.items():
+        if not isinstance(col_name, str) or col_name not in columns:
+            raise ValueError(f"Object {key!r} has a discriminator for an unknown column")
+        if not isinstance(discriminator_expr, str) or not discriminator_expr.strip():
+            raise ValueError(f"Object {key!r} has an invalid discriminator expression")
         # Parse discriminator like "PAYLOAD:type::string"
         parts = discriminator_expr.split(":")
         if len(parts) >= 2:
@@ -198,6 +206,39 @@ def normalize_object_metadata(metadata: dict) -> ObjectSnapshot:
                 "value_type": value_type,
             })
 
+    # D19: declared constraints are evidence only; never trust them as an
+    # approval. Normalize a small explicit contract so malformed connector
+    # metadata cannot silently create arbitrary joins.
+    raw_constraints = metadata.get("declared_constraints", [])
+    if not isinstance(raw_constraints, list):
+        raise ValueError(f"Object {key!r} declared_constraints must be a list")
+    constraints=[]
+    for item in raw_constraints:
+        if not isinstance(item, dict) or set(item) - {"type", "columns", "target", "target_columns"}:
+            raise ValueError(f"Object {key!r} has an invalid declared constraint")
+        ctype=item.get("type")
+        cols=item.get("columns")
+        if not isinstance(ctype,str) or ctype not in {"primary_key", "foreign_key"}:
+            raise ValueError(f"Object {key!r} has an unsupported declared constraint type")
+        if (not isinstance(cols, list) or not cols or
+                any(not isinstance(col, str) for col in cols) or
+                len(set(cols)) != len(cols) or any(col not in columns for col in cols)):
+            raise ValueError(f"Object {key!r} declared constraint has invalid columns")
+        normalized={"type":ctype,"columns":list(cols)}
+        if ctype == "foreign_key":
+            target=item.get("target"); target_cols=item.get("target_columns")
+            if (not isinstance(target,str) or not target.strip() or
+                    not isinstance(target_cols,list) or not target_cols or
+                    len(target_cols)!=len(cols) or
+                    any(not isinstance(col,str) or not col.strip() for col in target_cols) or
+                    len(set(target_cols))!=len(target_cols)):
+                raise ValueError(f"Object {key!r} has an invalid declared foreign key")
+            normalized.update({"target":target,"target_columns":list(target_cols)})
+        elif "target" in item or "target_columns" in item:
+            raise ValueError(f"Object {key!r} primary key cannot have a target")
+        constraints.append(normalized)
+    constraints.sort(key=lambda x: json.dumps(x,sort_keys=True,separators=(",",":")))
+
     # Columns as dict of str for fingerprint (data_type strings)
     columns_for_fp = {name: col.data_type for name, col in columns.items()}
 
@@ -210,6 +251,7 @@ def normalize_object_metadata(metadata: dict) -> ObjectSnapshot:
         columns=columns_for_fp,
         ddl_canonical=ddl_canonical,
         variant_keys=variant_keys_list,
+        declared_constraints=constraints,
     )
 
     return ObjectSnapshot(
@@ -225,6 +267,7 @@ def normalize_object_metadata(metadata: dict) -> ObjectSnapshot:
         ddl_error=ddl_error,
         dependencies=deps,
         variant_keys=variant_keys_list,
+        declared_constraints=constraints,
         fingerprint=fingerprint,
         discovered_at=metadata.get("discovered_at", ""),
     )

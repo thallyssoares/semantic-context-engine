@@ -1,0 +1,22 @@
+# Python and build outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+
+# OpenBot transfer and internal working artifacts (keep README and other docs)
+.openbot-transfer.json
+decisions.md
+implementation.md
+spec.md
+INCREMENTO1_SUMMARY.md
+STATUS_SUMMARY.md
+VERIFICATION_SUMMARY.md
+implementation_summary.md
+plans/
+tests/test_increment1_e2e.py.bak
+*.orig_backup
+*.fixed
+

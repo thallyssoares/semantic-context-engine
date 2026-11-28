@@ -1,6 +1,6 @@
 [build-system]
 requires = ["setuptools>=64", "wheel"]
-build-backend = "setuptools.backends._legacy:_Backend"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "semantic-layer"
@@ -12,14 +12,22 @@ dependencies = [
     "sqlglot>=2.0",
     "pyyaml>=6.0",
 ]
-devdependencies = {
-    "pytest": ">=7.0",
-    "pytest-mock": ">=3.0",
-}
+[project.optional-dependencies]
+duckdb = ["duckdb>=1.0"]
+dev = [
+    "pytest>=7.0",
+    "pytest-mock>=3.0",
+]
 
 [project.scripts]
 semantic = "semantic_layer.cli:main"
 
 [tool.pytest.ini_options]
-test_paths = ["tests"]
-rootdir = "."
+testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["semantic_layer*"]
+exclude = ["plans", "examples", "tests*"]
+
+[tool.setuptools.package-data]
+semantic_layer = ["instructions/*.md"]
