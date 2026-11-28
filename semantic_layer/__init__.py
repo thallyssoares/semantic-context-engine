@@ -13,9 +13,17 @@ from semantic_layer.models import (
 # Engine and source
 from semantic_layer.config import SemanticEngine
 from semantic_layer.sources.base import Source
+from semantic_layer.enrichment import StructuredLLM, DeterministicFakeLLM, EntitySemantic
 
 # Registry and storage
 from semantic_layer.registry import Registry, LocalStorage
+from semantic_layer.runtime import RuntimeView
+from semantic_layer.integration import append_tool_instructions
+
+
+def load_view(storage, namespace: str, ttl_seconds: int = 600) -> RuntimeView:
+    """Construct a source/LLM-independent, read-only runtime catalog view."""
+    return RuntimeView.from_storage(storage, namespace, ttl_seconds=ttl_seconds)
 
 # Public API functions
 from semantic_layer.normalization import normalize_object_metadata, compute_fingerprint
@@ -36,8 +44,14 @@ from semantic_layer import (
 __all__ = [
     'SemanticEngine',
     'Source',
+    'StructuredLLM',
+    'DeterministicFakeLLM',
+    'EntitySemantic',
     'Registry',
     'LocalStorage',
+    'RuntimeView',
+    'append_tool_instructions',
+    'load_view',
     'ObjectSnapshot',
     'StructuralSnapshot',
     'ColumnMeta',

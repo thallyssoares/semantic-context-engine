@@ -1,0 +1,210 @@
+"""Deterministic semantic pipeline tests using local synthetic DuckDB data."""
+import duckdb
+
+from semantic_layer.config import SemanticConfig, SemanticEngine
+from semantic_layer.enrichment import DeterministicFakeLLM
+from semantic_layer.registry import LocalStorage, Registry
+from semantic_layer.sources.duckdb import DuckDBSource
+
+
+def _config(uri, objects, budget=2):
+    return SemanticConfig({
+        "namespace": "enrichment_test", "source": {"type": "duckdb"},
+        "objects": objects, "storage": {"uri": str(uri)},
+        "enrichment": {"query_budget_per_object": budget},
+    })
+
+
+def test_three_stage_enrichment_grain_correction_and_readback(tmp_path):
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE sales_data(day DATE, store_id INTEGER, channel VARCHAR, revenue DOUBLE)")
+        conn.execute("INSERT INTO sales_data VALUES ('2026-01-01', 1, 'web', 10), ('2026-01-01', 1, 'store', 20)")
+        conn.execute("CREATE VIEW sales AS SELECT * FROM sales_data")
+        objects = [{"key": "sales", "fqn": "main.sales", "description": "Sales by channel"}]
+        llm = DeterministicFakeLLM({
+            "synthesis": {"grain": ["day", "store_id"], "time_column": "day", "limitations": []},
+            "grain_correction": {"grain": ["day", "store_id", "channel"]},
+        })
+        cfg = _config(tmp_path, objects)
+        registry = Registry(LocalStorage(str(tmp_path)), cfg.namespace)
+        engine = SemanticEngine(cfg, registry=registry,
+                                source=DuckDBSource(conn, objects), llm=llm)
+        preview = engine.sync(enrich=True)
+        assert preview["status"] == "dry_run", preview
+        assert registry.load_active() is None, "enriched dry-run must remain read-only"
+        entity_preview = preview["enrichment"]["grain_checks"]["sales"]
+        assert entity_preview["status"] == "corrected", entity_preview
+        assert entity_preview["rows"] == 2 and entity_preview["distinct_proposed"] == 1
+        assert entity_preview["distinct_final"] == 2
+        assert llm.calls == ["taxonomy", "families", "synthesis", "grain_correction"]
+
+        published = engine.sync(publish=True, enrich=True)
+        assert published["status"] == "published", published
+        semantic = registry.load_semantic()
+        entity = semantic["entities"]["sales"]
+        assert entity["status"] == "proposed"
+        assert entity["grain"] == ["day", "store_id", "channel"]
+        assert entity["grain_check"]["status"] == "corrected"
+        assert entity["time_column"] == "day"
+        assert len(entity["columns"]) == 4
+        assert entity["provenance"]["model"] == "deterministic-fake"
+        completed_calls = list(llm.calls)
+        again = engine.sync(publish=True, enrich=True)
+        assert again["status"] == "no_changes", again
+        assert llm.calls == completed_calls, "unchanged objects must not call the LLM"
+    finally:
+        conn.close()
+
+
+def test_grain_query_counts_null_groups_and_budget_marks_unverified(tmp_path):
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE sales(day DATE, channel VARCHAR)")
+        conn.execute("INSERT INTO sales VALUES ('2026-01-01', NULL), ('2026-01-01', NULL), ('2026-01-01', 'web')")
+        objects = [{"key": "sales", "fqn": "main.sales"}]
+        source = DuckDBSource(conn, objects)
+        structural = __import__("semantic_layer.normalization", fromlist=["normalize_object_metadata"]).normalize_object_metadata(
+            source.describe("sales"))
+        rows, distinct = source.count_rows_and_distinct(structural, ["day", "channel"])
+        assert (rows, distinct) == (3, 2), (rows, distinct)
+
+        llm = DeterministicFakeLLM({
+            "synthesis": {"grain": ["day"], "time_column": "day", "limitations": []},
+            "grain_correction": {"grain": ["day", "channel"]},
+        })
+        cfg = _config(tmp_path, objects, budget=1)
+        registry = Registry(LocalStorage(str(tmp_path)), cfg.namespace)
+        engine = SemanticEngine(cfg, registry=registry, source=source, llm=llm)
+        calls = []
+        original_count = source.count_rows_and_distinct
+        source.count_rows_and_distinct = lambda structural, columns: (calls.append(tuple(columns)) or original_count(structural, columns))
+        report = engine.sync(enrich=True)
+        check = report["enrichment"]["grain_checks"]["sales"]
+        assert check["status"] == "unverified", check
+        assert "budget exhausted" in check["reason"].lower(), check
+        assert calls == [("day",)], calls
+        assert llm.calls == ["taxonomy", "families", "synthesis", "grain_correction"]
+        assert not registry.load_active()
+    finally:
+        conn.close()
+
+
+def test_invalid_column_reference_blocks_enriched_publish(tmp_path):
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE sales(revenue DOUBLE)")
+        objects = [{"key": "sales", "fqn": "main.sales"}]
+        llm = DeterministicFakeLLM({
+            "families": {"columns": [{"name": "imagined", "family": "sales", "role": "dimension",
+                                       "description": "", "recompute_from": [], "evidence": "test"}]},
+        })
+        cfg = _config(tmp_path, objects)
+        registry = Registry(LocalStorage(str(tmp_path)), cfg.namespace)
+        engine = SemanticEngine(cfg, registry=registry, source=DuckDBSource(conn, objects), llm=llm)
+        report = engine.sync(publish=True, enrich=True)
+        assert report["status"] == "failed" and "unknown column" in report["enrichment_failed"]["sales"].lower(), report
+        assert registry.load_active() is None
+    finally:
+        conn.close()
+
+
+def test_one_grain_correction_that_still_duplicates_is_marked_failed(tmp_path):
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE sales_data(day DATE, store_id INTEGER, channel VARCHAR)")
+        conn.execute("INSERT INTO sales_data VALUES ('2026-01-01', 1, 'web'), ('2026-01-01', 1, 'web')")
+        conn.execute("CREATE VIEW sales AS SELECT * FROM sales_data")
+        objects = [{"key": "sales", "fqn": "main.sales"}]
+        llm = DeterministicFakeLLM({
+            "synthesis": {"grain": ["day"], "time_column": "day", "limitations": []},
+            "grain_correction": {"grain": ["day", "store_id"]},
+        })
+        cfg = _config(tmp_path, objects)
+        engine = SemanticEngine(cfg, registry=Registry(LocalStorage(str(tmp_path)), cfg.namespace),
+                                source=DuckDBSource(conn, objects), llm=llm)
+        source = engine.source
+        calls = []
+        original_count = source.count_rows_and_distinct
+        source.count_rows_and_distinct = lambda structural, columns: (calls.append(tuple(columns)) or original_count(structural, columns))
+        report = engine.sync(publish=True, enrich=True)
+        check = report["enrichment"]["grain_checks"]["sales"]
+        assert check["status"] == "failed" and check["distinct_final"] == 1, check
+        assert llm.calls.count("grain_correction") == 1, llm.calls
+        assert calls == [("day",), ("day", "store_id")], calls
+        entity = engine.load_semantic()["entities"]["sales"]
+        assert any("Grain is failed" in msg for msg in entity["limitations"]), entity
+    finally:
+        conn.close()
+
+
+def test_semantic_artifact_write_failure_keeps_previous_active(tmp_path):
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE sales(day DATE, store_id INTEGER)")
+        conn.execute("INSERT INTO sales VALUES ('2026-01-01', 1)")
+        objects = [{"key": "sales", "fqn": "main.sales"}]
+        cfg = _config(tmp_path, objects)
+        registry = Registry(LocalStorage(str(tmp_path)), cfg.namespace)
+        source = DuckDBSource(conn, objects)
+        engine = SemanticEngine(cfg, registry=registry, source=source, llm=DeterministicFakeLLM())
+        first = engine.sync(publish=True)
+        assert first["status"] == "published", first
+        before = registry.load_active()
+        prior_semantic = registry.load_semantic(before.version)
+
+        def fail_semantic_write(filename, data):
+            if filename.endswith("/semantic.json"):
+                raise OSError("injected semantic artifact write failure")
+            return original_write(filename, data)
+
+        original_write = registry.storage.write_json_exclusive
+        registry.storage.write_json_exclusive = fail_semantic_write
+        failed = engine.sync(publish=True, enrich=True)
+        assert failed["status"] == "failed", failed
+        assert "injected semantic artifact write failure" in failed["failed"]["publish"]
+        after = registry.load_active()
+        assert after.version == before.version
+        assert registry.load_semantic(before.version) == prior_semantic
+    finally:
+        conn.close()
+
+
+def test_source_without_aggregate_capability_reports_unverified_grain(tmp_path):
+    from semantic_layer.sources.fake import FakeSource
+    objects = [{"key": "vendas_diarias", "fqn": "DEMO.GOLD.VW_VENDAS_DIARIAS"}]
+    cfg = SemanticConfig({"namespace": "enrichment_test", "source": {"type": "fake"},
+                          "objects": objects, "storage": {"uri": str(tmp_path)}})
+    llm = DeterministicFakeLLM()
+    engine = SemanticEngine(cfg, registry=Registry(LocalStorage(str(tmp_path)), cfg.namespace),
+                            source=FakeSource(), llm=llm)
+    report = engine.sync(publish=True, enrich=True)
+    entity = report["enrichment"]["grain_checks"]["vendas_diarias"]
+    assert entity["status"] == "unverified", entity
+    assert "no aggregate grain verification capability" in entity["reason"], entity
+    persisted = engine._registry.load_semantic(report["candidate"])
+    assert any("Grain is unverified" in item for item in persisted["entities"]["vendas_diarias"]["limitations"])
+
+
+def test_existing_structural_snapshot_can_be_enriched_semantic_only(tmp_path):
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE source_data(day DATE, store_id INTEGER)")
+        conn.execute("INSERT INTO source_data VALUES ('2026-01-01', 1)")
+        conn.execute("CREATE VIEW sales AS SELECT * FROM source_data")
+        objects = [{"key": "sales", "fqn": "main.sales"}]
+        cfg = _config(tmp_path, objects)
+        registry = Registry(LocalStorage(str(tmp_path)), cfg.namespace)
+        engine = SemanticEngine(cfg, registry=registry, source=DuckDBSource(conn, objects),
+                                llm=DeterministicFakeLLM())
+        structural = engine.sync(publish=True)
+        assert structural["status"] == "published", structural
+        before = registry.load_active()
+        semantic_only = engine.sync(publish=True, enrich=True)
+        assert semantic_only["status"] == "published", semantic_only
+        after = registry.load_active()
+        assert after.version != before.version
+        assert after.objects["sales"].discovered_at == before.objects["sales"].discovered_at
+        assert registry.load_semantic()["entities"]["sales"]["grain_check"]["status"] == "verified"
+    finally:
+        conn.close()

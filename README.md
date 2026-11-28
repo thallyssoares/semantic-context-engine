@@ -112,6 +112,17 @@ storage:
 - `sync(publish=True)` writes immutable snapshot before updating the active pointer.
 - Unknown source types raise `ValueError` instead of silent `FakeSource` fallback.
 
+## CI and platform support
+
+GitHub Actions runs full pytest discovery, builds a wheel and source distribution,
+then installs each artifact in a separate virtual environment outside the checkout.
+The workflow targets Python 3.10–3.13 on Ubuntu; those matrix entries are configured
+but still need an Actions run to verify.
+The consumer smoke check imports the packaged D33 instruction resource and the
+optional DuckDB dependency without `PYTHONPATH` or editable installs. The local
+registry uses POSIX `fcntl.flock` for publication locking, so this implementation
+currently requires a POSIX platform; Windows is not covered or claimed as supported.
+
 ## Quickstart with demo (isolated storage)
 
 The demo uses an internal `TemporaryDirectory` and does not persist in `~/.semantic_layer`:
@@ -119,3 +130,64 @@ The demo uses an internal `TemporaryDirectory` and does not persist in `~/.seman
 ```bash
 python3 examples/demo/run_diff.py
 ```
+# DuckDB com conexão da aplicação
+
+DuckDB é um extra opcional; a biblioteca não cria nem fecha a conexão. Instale
+`semantic-layer[duckdb]` no consumidor e injete uma conexão DB-API já aberta.
+Para o enriquecimento, injete também um adaptador `StructuredLLM`; nenhum SDK
+de modelo faz parte do núcleo:
+
+```python
+import duckdb
+from semantic_layer import SemanticEngine, DeterministicFakeLLM, StructuredLLM
+from semantic_layer.config import SemanticConfig
+from semantic_layer.sources.duckdb import DuckDBSource
+
+objects = [
+    {"key": "sales", "fqn": "main.sales"},
+    {"key": "stores", "fqn": "main.stores"},
+]
+connection = duckdb.connect("analytics.duckdb", read_only=True)
+config = SemanticConfig({"namespace": "analytics", "source": {"type": "duckdb"},
+                         "objects": objects,
+                         "storage": {"uri": "./semantic-catalog"}})
+engine = SemanticEngine(config, source=DuckDBSource(connection, objects),
+                        llm=DeterministicFakeLLM())  # substitua por seu adapter
+preview = engine.sync(enrich=True)               # dry-run; não grava catálogo
+published = engine.sync(publish=True, enrich=True)  # publicador autorizado
+view = engine.load_active()
+semantic = engine.load_semantic()
+# Fechamento pertence ao consumidor: connection.close()
+```
+
+Somente os `objects` fornecidos ao `DuckDBSource` podem ser descritos. FQNs
+aceitam `tabela`, `schema.tabela` ou `catalog.schema.tabela`; formas curtas
+são aceitas somente quando resolvem para um único catálogo conectado, e
+homônimos geram erro explícito pedindo o FQN completo. O adapter lê
+colunas, tipos e comentários; DDL de views é best-effort pelo catálogo DuckDB.
+Ele não lê linhas cruas; ao chamar `sync(enrich=True)`, valida o grão com
+consultas agregadas. Configure `enrichment.query_budget_per_object` (padrão 2)
+para limitar essas consultas. Sem capacidade de agregação, o grão é marcado
+como `unverified` com limitação explícita. Tabelas físicas não têm DDL retornado
+pelo adapter e registram essa indisponibilidade.
+
+## Demonstração vertical sintética
+
+`examples/demo/run_vertical.py` executa uma demonstração completa e isolada:
+DuckDB em memória (`sales`, `stores`, `monthly_targets`, `events`), catálogo
+estrutural, fake `StructuredLLM`, validação agregada de grão e relações,
+override humano, publicação versionada e leitura com `load_view` como
+consumidor. Não usa dados reais nem um provedor LLM. Instale o extra DuckDB e
+rode:
+
+```bash
+python -m pip install '.[duckdb]'
+python examples/demo/run_vertical.py
+```
+
+O helper `append_tool_instructions(prompt, tool_enabled=...)` carrega o bloco
+D33 empacotado. O consumidor deve passar `True` somente se a ferramenta estiver
+na lista final habilitada; com `False`, o prompt original é devolvido sem
+alteração.
+
+Este incremento não implementa inferência de discriminadores nem hierarquias.

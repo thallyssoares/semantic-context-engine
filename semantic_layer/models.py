@@ -74,7 +74,7 @@ class VariantKey:
 class ObjectSnapshot:
     __slots__ = ("key", "fqn", "object_type", "description", "hint",
                  "table_comment", "columns", "ddl_canonical", "ddl_raw",
-                 "ddl_error", "dependencies", "variant_keys",
+                 "ddl_error", "dependencies", "variant_keys", "declared_constraints",
                  "fingerprint", "discovered_at")
 
     def __init__(self, key: str, fqn: str, object_type: str,
@@ -87,6 +87,7 @@ class ObjectSnapshot:
                  ddl_error: Optional[str] = None,
                  dependencies: Optional[Set[str]] = None,
                  variant_keys: Optional[List[VariantKey]] = None,
+                 declared_constraints: Optional[List[dict]] = None,
                  fingerprint: str = "",
                  discovered_at: str = ""):
         self.key = key
@@ -101,6 +102,7 @@ class ObjectSnapshot:
         self.ddl_error = ddl_error
         self.dependencies = dependencies if dependencies is not None else set()
         self.variant_keys = variant_keys if variant_keys is not None else []
+        self.declared_constraints = declared_constraints if declared_constraints is not None else []
         self.fingerprint = fingerprint
         self.discovered_at = discovered_at
 
@@ -115,6 +117,7 @@ class ObjectSnapshot:
                 self.table_comment == other.table_comment and
                 self.columns == other.columns and
                 self.ddl_canonical == other.ddl_canonical and
+                self.declared_constraints == other.declared_constraints and
                 self.fingerprint == other.fingerprint)
 
     def __hash__(self):

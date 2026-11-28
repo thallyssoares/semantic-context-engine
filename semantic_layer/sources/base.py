@@ -43,7 +43,12 @@ class Source(ABC):
         """Descreve múltiplos objetos pelas keys canônicas.
 
         Se keys for None, descreve todas da allowlist.
+        Keys fora da allowlist falham; não são silenciosamente descartadas.
         """
         if keys is None:
             keys = list(self.allowlist())
-        return {k: self.describe(k) for k in keys if k in self.allowlist()}
+        allowed = set(self.allowlist())
+        unexpected = set(keys) - allowed
+        if unexpected:
+            raise KeyError(f"Keys outside source allowlist: {', '.join(sorted(unexpected))}")
+        return {k: self.describe(k) for k in keys}

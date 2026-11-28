@@ -80,17 +80,16 @@ def diff_structural(
                     fields_changed.append("fqn")
                 if b_obj.variant_keys != c_obj.variant_keys:
                     fields_changed.append("variant_keys")
+                if getattr(b_obj,"declared_constraints",[]) != getattr(c_obj,"declared_constraints",[]):
+                    fields_changed.append("declared_constraints")
                 if fields_changed:
                     changed[key] = fields_changed
                 else:
                     # Last resort: report as changed since fingerprints differ
                     changed[key] = ["fingerprint_diff"]
 
-    # Falhas: qualquer objeto com ddl_error preenchido
-    for key in candidate_keys:
-        obj = candidate.objects[key]
-        if obj.ddl_error and str(obj.ddl_error).strip() != "":
-            failed[key] = obj.ddl_error or ""
+    # DDL is best-effort (D15); availability/parse errors are reported by sync
+    # as ddl_unavailable and do not invalidate otherwise sound metadata.
 
     # Status final
     if failed:

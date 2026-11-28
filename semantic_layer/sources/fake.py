@@ -104,4 +104,4 @@ class FakeSource(Source):
     def describe_many(self, keys: Optional[List[str]] = None) -> Dict[str, dict]:
         if keys is None:
             return dict(self._warehouse)
-        return {k: self.describe(k) for k in keys if k in self._warehouse}
+        return {k: self.describe(k) for k in keys}
