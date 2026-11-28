@@ -31,13 +31,24 @@ class SemanticConfig:
         source_name = source_cfg.get("type", "fake")
         if source_name == "fake":
             self.source = FakeSource()
+        elif source_name == "custom":
+            # Custom source must be injected via SemanticEngine(source=...)
+            # O engine levantará ValueError se source não for instanciado corretamente
+            self.source = None  # type: ignore[assignment]
         else:
-            # For unknown source types, default to FakeSource
-            # (Snowflake/GCS connectors would be added later)
-            self.source = FakeSource()
+            raise ValueError(
+                f"Source type '{source_name}' not supported. "
+                f"Use 'fake', 'custom' (injeção via engine), or add a concrete connector."
+            )
 
         # Store storage configuration from source section or root-level (moved by load_config)
-        self.storage_uri: str = source_cfg.get("storage", {}).get("uri", "~/.semantic_layer") if isinstance(source_cfg.get("storage"), dict) else ""
+        # Define storage_uri com default documentado; se vazio/none, usa fallback seguro
+        raw_storage = raw.get("storage", source_cfg.get("storage"))
+        if raw_storage and isinstance(raw_storage, dict):
+            self.storage_uri: str = raw_storage.get("uri", "~/.semantic_layer")
+        else:
+            # Sem configuração de storage -> fallback seguro (padrão demo)
+            self.storage_uri: str = "~/.semantic_layer"
 
         # Parse objects allowlist - keys from objects
         # The raw dict may have objects directly under namespace, or under source.objects (from YAML parser)
@@ -57,119 +68,11 @@ class SemanticConfig:
 
 
 def _parse_yaml_simple(text: str) -> dict:
-    """Minimal YAML parser for the semantic layer config format.
+    """Parse the documented YAML config shape, including nested lists."""
+    import yaml
 
-    Handles the specific format used in examples/demo/semantic.yaml:
-
-      namespace: demo
-      source:
-        type: fake
-        objects:
-          - key: vendas_diarias
-            fqn: DEMO.GOLD.VW_VENDAS_DIARIAS
-            description: "Vendas por dia, loja e produto"
-            hint: "Use para receita e unidades"
-        storage:
-          type: local
-          uri: ~/.semantic_layer/demo
-
-    Returns a dict matching the structure expected by SemanticConfig.
-    """
-    lines = text.split("\n")
-    result: Dict = {
-        "namespace": "demo",
-        "source": {
-            "type": "fake",
-            "objects": [],
-            "storage": {},
-        },
-    }
-
-    # Section stack: tracks nesting hierarchy
-    # Each entry: (section_name, indent_at_which_it_was_entered)
-    section_stack: List[Tuple[str, int]] = [("root", -1)]
-
-    current_object: Optional[Dict] = None
-
-    for line in lines:
-        stripped = line.lstrip(" ")
-        indent = len(line) - len(stripped)
-        content = stripped.strip()
-
-        if not content or content.startswith("#"):
-            continue
-
-        if ":" not in content:
-            continue
-
-        key, _, value = content.partition(":")
-        key = key.strip()
-        value = value.strip()
-
-        # Determine current section based on indent relative to stack top
-        current_section, stack_indent = section_stack[-1]
-
-        # Pop stack if current indent is less than or equal to stack top indent
-        while section_stack and indent <= stack_indent:
-            section_stack.pop()
-        if not section_stack:
-            section_stack = [("root", -1)]
-
-        current_section, stack_indent = section_stack[-1]
-
-        # ---- Root level (indent 0) ----
-        if current_section == "root" and indent == 0:
-            if key == "namespace":
-                result["namespace"] = value
-            elif key == "source":
-                section_stack.append(("source", indent))
-            elif key == "objects":
-                section_stack.append(("objects", indent))
-            continue
-
-        # ---- Source section ----
-        if current_section == "source":
-            if indent == 2 and key == "type":
-                result["source"]["type"] = value
-            elif indent == 2 and key == "objects":
-                section_stack.append(("objects", indent))
-            elif indent == 2 and key == "storage":
-                section_stack.append(("storage", indent))
-            continue
-
-        # ---- Objects list section ----
-        if current_section == "objects":
-            # List items "- key: value" at indent 2 (YAML list item syntax)
-            # The YAML format has "  - key: value" - the key parsed includes "- " prefix
-            # We detect list items by looking for indent==2 with a key that starts with "-"
-            if indent == 2 and key.startswith("-") and value:
-                current_object = {"key": value}
-                result["source"]["objects"].append(current_object)
-                current_section = "object_properties"
-            elif indent == 4 and current_object is not None:
-                # Object properties: fqn, description, hint at indent 4
-                if key == "fqn":
-                    current_object["fqn"] = value
-                elif key == "description":
-                    current_object["description"] = value
-                elif key == "hint":
-                    current_object["hint"] = value
-                # After a property, return to objects section for more items/properties
-                current_section = "objects"
-            continue
-
-        # ---- Storage section - can be at root or under source ----
-        if current_section == "storage":
-            # Storage can be at root level (indent 0) or under source (indent 2)
-            if indent == 0:
-                # Root level: store directly in result (will be moved to source later)
-                result["storage"][key] = value
-            elif indent == 2:
-                # Under source section
-                result["source"]["storage"][key] = value
-            continue
-
-    return result
+    parsed = yaml.safe_load(text)
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def load_config(config_path: str) -> "SemanticConfig":
@@ -185,10 +88,6 @@ def load_config(config_path: str) -> "SemanticConfig":
             with open(config_path, "r", encoding="utf-8") as f:
                 raw = _parse_yaml_simple(f.read())
 
-    # Move root-level storage into source.storage for compatibility
-    if "storage" in raw and "source" in raw:
-        raw.setdefault("source", {})["storage"] = raw.pop("storage")
-
     return SemanticConfig(raw)
 
 
@@ -199,8 +98,20 @@ class SemanticEngine:
     Critérios de aceite do Incremento 1 são validados neste método.
     """
 
-    def __init__(self, config: SemanticConfig, registry=None):
+    def __init__(self, config: SemanticConfig, registry=None, source=None):
         self.config = config
+        # Use injected source or fall back to config source_type
+        if source is not None:
+            self.source = source
+        elif config.source_type == "fake":
+            self.source = FakeSource()
+        else:
+            # Unknown source type: fail clearly instead of silent fallback
+            raise ValueError(
+                f"Source type '{config.source_type}' not supported. "
+                f"Use 'fake' or inject a custom Source instance via SemanticEngine(config, source=custom_source)."
+            )
+
         # Use injected registry or lazy-initialize with config storage URI
         if registry is not None:
             self._registry = registry
@@ -227,20 +138,47 @@ class SemanticEngine:
         # 1. Carregar allowlist e descrever objetos (apenas keys da allowlist)
         allowlist = self.config.object_keys
         if allowlist:
-            raw_objects = self.config.source.describe_many(list(allowlist))
+            raw_objects = self.source.describe_many(list(allowlist))
             # A source that silently omits a requested key must not produce a
             # seemingly successful partial catalog.
             missing_keys = set(allowlist) - set(raw_objects)
         else:
-            raw_objects = self.config.source.describe_many()
+            raw_objects = self.source.describe_many()
             missing_keys = set()
 
         # 2. Normalizar cada objeto
         snapshots_objects: Dict[str, ObjectSnapshot] = {}
-        failed: Dict[str, str] = {
-            key: "Allowlisted object was not found in source"
-            for key in sorted(missing_keys)
-        }
+        # Chaves da allowlist que faltam no description do source
+        missing_keys: Set[str] = set()
+        for key in (allowlist or []):
+            if key not in raw_objects:
+                missing_keys.add(key)
+
+        # Separar missing keys que estavam no baseline (remoção) de ones que sao realmente novos (falha).
+# A distincao considera se a key ainda esta no object_keys do config:
+# - se object_keys NÃO inclui a key -> e remocao intencional (teste 1.3)
+# - se object_keys INCLUI a key -> e falha de source incompleta (teste 1.6)
+        removed_via_missing: Set[str] = set()
+        truly_missing_keys: Set[str] = set()
+        object_keys_set = set(self.config.object_keys) if self.config.object_keys else set()
+        for key in sorted(missing_keys):
+            in_object_keys = key in object_keys_set
+            baseline_obj = None
+            try:
+                base_registry = self._registry
+                base_baseline = base_registry.load_active()
+                baseline_obj = base_baseline.objects.get(key) if base_baseline else None
+            except Exception:
+                baseline_obj = None
+            if baseline_obj is not None and not in_object_keys:
+                removed_via_missing.add(key)
+            else:
+                truly_missing_keys.add(key)
+
+        # Initialize failed dict for truly missing keys and normalization errors
+        failed: Dict[str, str] = {}
+        for key in truly_missing_keys:
+            failed[key] = "Allowlisted object was not found in source"
 
         for key, raw in raw_objects.items():
             try:
@@ -255,12 +193,11 @@ class SemanticEngine:
         candidate = SS(
             version=__import__('datetime').datetime.now(
                 __import__('datetime').timezone.utc
-            ).strftime("%Y%m%dT%H%M%SZ"),
+            ).strftime("%Y%m%dT%H%M%S.%fZ"),
             objects=snapshots_objects,
         )
 
         # 4. Carregar baseline (ativo atual)
-        # Usa o registry injetado via _registry se disponível, senão já foi criado no __init__
         registry = self._registry
         baseline = registry.load_active()
 
@@ -270,9 +207,20 @@ class SemanticEngine:
         else:
             report = self._subsequent_sync_report(baseline, candidate, publish=publish)
 
+        # Update report with removal info for keys that were in baseline but missing from source
+        for key in removed_via_missing:
+            if key in report.get("removed", []):
+                pass  # already there
+            else:
+                report.setdefault("removed", []).append(key)
+        # Report truly missing keys in failed
+        for key in truly_missing_keys:
+            failed[key] = "Allowlisted object was not found in source"
+
         # Never publish an incomplete candidate after a missing or invalid
-        # allowlisted object. Keep the active snapshot intact and expose errors.
-        if failed:
+        # allowlisted object. Only treat as failure if there are truly missing keys
+        # (not previously active ones that are being removed).
+        if truly_missing_keys:
             report["status"] = "failed"
             report.setdefault("failed", {}).update(failed)
             return report

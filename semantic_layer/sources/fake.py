@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+from abc import ABC
+from typing import Dict, List, Optional, Tuple
 
 from semantic_layer.models import (
     ObjectSnapshot, ColumnMeta, VariantKey,
 )
+from semantic_layer.sources.base import Source
 
 
 # Dados sintéticos do warehouse de exemplo (compatível com a spec §6.1)
@@ -66,7 +68,7 @@ _FAKE_WAREHOUSE: Dict[str, dict] = {
 }
 
 
-class FakeSource:
+class FakeSource(Source):
     """Source que lê um warehouse sintético de um dict (exemplos da spec).
 
     Útil para testes e demonstrações sem conexão com banco real.
@@ -77,17 +79,21 @@ class FakeSource:
 
     # --- Source ABC ---
 
-    def describe(self, fqn: str) -> dict:
-        """Retorna o raw metadata pelo fqn."""
-        for key, meta in self._warehouse.items():
-            if meta["fqn"] == fqn:
-                return meta
-        raise KeyError(f"FQN {fqn} not in allowlist")
+    def describe(self, key: str) -> dict:
+        """Retorna o raw metadata pela key canônica.
+
+        A key canonical é o nome curto do objeto (ex.: 'vendas_diarias').
+        O warehouse armazena as keys como principais identificadores.
+        """
+        if key in self._warehouse:
+            return self._warehouse[key]
+        raise KeyError(f"Key {key} not in allowlist")
 
     def allowlist(self) -> Tuple[str, ...]:
         return tuple(self._warehouse.keys())
 
     def all_fqns(self) -> Tuple[str, ...]:
+        """Apenas metadados auxiliares; o engine opera pelas keys canônicas."""
         return tuple(m["fqn"] for m in self._warehouse.values())
 
     # --- Helper ---
@@ -98,4 +104,4 @@ class FakeSource:
     def describe_many(self, keys: Optional[List[str]] = None) -> Dict[str, dict]:
         if keys is None:
             return dict(self._warehouse)
-        return {k: self._warehouse[k] for k in keys if k in self._warehouse}
+        return {k: self.describe(k) for k in keys if k in self._warehouse}

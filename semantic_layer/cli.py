@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from typing import Optional
 
@@ -56,8 +57,28 @@ def main(argv: Optional[list] = None) -> int:
         parser.print_help()
         return 1
 
-    config_path = "semantic.yaml"
-    config = load_config(config_path)
+    # Procurar config sem quebrar: tenta semantic.yaml cwd, depois env var, depois fallback
+    config_path = None
+    for candidate in ["semantic.yaml", os.path.join(os.getcwd(), "semantic.yaml")]:
+        if os.path.exists(candidate):
+            config_path = candidate
+            break
+    if config_path is None:
+        # Tenta ler de variável de ambiente
+        env_path = os.environ.get("SEMAPHORE_YAML_PATH", "")
+        if env_path and os.path.exists(env_path):
+            config_path = env_path
+    if config_path is None:
+        print("Erro: arquivo de configuração 'semantic.yaml' não encontrado.")
+        print("Coloque semantic.yaml no diretório atual ou defina SEMAPHORE_YAML_PATH.")
+        return 1
+
+    try:
+        config = load_config(config_path)
+    except Exception as e:
+        print(f"Erro ao carregar configuração: {e}")
+        return 1
+
     engine = SemanticEngine(config)
 
     if args.command == "sync":

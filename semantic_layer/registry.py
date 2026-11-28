@@ -82,7 +82,7 @@ class Registry:
 
     def load_active(self) -> Optional[StructuralSnapshot]:
         """Carrega o snapshot ativo (ponteiro)."""
-        data = self.storage.read_json("active.json")
+        data = self.storage.read_json(os.path.join(self.namespace, "active.json"))
         if not data or "version" not in data:
             return None
         version = data["version"]
@@ -137,25 +137,31 @@ class Registry:
     def save_active(self, snapshot: StructuralSnapshot, published: bool = False) -> None:
         """Salva o snapshot como ativo (ponteiro).
 
-        Se published=True, também salva o snapshot como imutável.
+        Ordens seguras: snapshot persistido primeiro; ativo só atualizado se persistir.
+        Serializa tudo uma única vez; escreve structural.json uma única vez (incluso objeto vazio).
+        Recusa versão já existente; só então troca o ponteiro ativo.
+        Uses getattr for optional attributes to support duck-typed snapshots.
         """
-        # Salvar active.json (ponteiro)
-        active_data = {
-            "version": snapshot.version,
-            "published_at": snapshot.published_at,
-        }
-        self.storage.write_json("active.json", active_data)
+        import datetime as _dt
+        import json as _json
 
+        published_at_value = getattr(snapshot, "published_at", None) or _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        version = getattr(snapshot, "version", "") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
+        # 1. Persistir snapshot imutável primeiro (se published=True)
         if published:
-            # Salvar como snapshot imutável com nova versão
-            version = snapshot.version or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             snap_dir = os.path.join(self.snapshots_dir, version)
+            snap_path = os.path.join(snap_dir, "structural.json")
+
+            # Recusa sobrescrever versão já existente (protege imutabilidade)
+            if os.path.exists(snap_path):
+                raise ValueError(f"Snapshot version '{version}' already exists. Cannot overwrite immutable snapshot.")
+
             os.makedirs(snap_dir, exist_ok=True)
 
-            # Serializar objects
+            # Serializa objects (fora do loop - builds full dict once, incluso caso vazio)
             objects_serialized: Dict = {}
             for key, obj in snapshot.objects.items():
-                # Serializar ColumnMeta para dict
                 columns_dict: Dict = {}
                 for col_name, col in obj.columns.items():
                     columns_dict[col_name] = {
@@ -164,8 +170,6 @@ class Registry:
                         "nullable": col.nullable,
                         "comment": col.comment,
                     }
-
-                # Serialize variant_keys
                 vk_list = []
                 for vk in obj.variant_keys:
                     vk_list.append({
@@ -174,33 +178,53 @@ class Registry:
                         "key": vk.key,
                         "value_type": vk.value_type,
                     })
-
                 objects_serialized[key] = {
                     "key": obj.key,
-                    "fqn": obj.fqn,
-                    "object_type": obj.object_type,
-                    "description": obj.description,
-                    "hint": obj.hint,
-                    "table_comment": obj.table_comment,
-                    "columns": columns_dict,
-                    "ddl_canonical": obj.ddl_canonical,
-                    "ddl_raw": obj.ddl_raw,
-                    "ddl_error": obj.ddl_error,
-                    "dependencies": list(obj.dependencies) if obj.dependencies else [],
-                    "variant_keys": vk_list,
-                    "fingerprint": obj.fingerprint,
-                    "discovered_at": obj.discovered_at,
+                    "fqn": getattr(obj, "fqn", ""),
+                    "object_type": getattr(obj, "object_type", ""),
+                    "description": getattr(obj, "description", ""),
+                    "hint": getattr(obj, "hint", ""),
+                    "table_comment": getattr(obj, "table_comment", ""),
+                    "columns": {
+                        c_name: {"name": c_name, "data_type": getattr(col, "data_type", "VARCHAR"), "nullable": getattr(col, "nullable", True), "comment": getattr(col, "comment", None)}
+                        for c_name, col in obj.columns.items()
+                    },
+                    "ddl_canonical": getattr(obj, "ddl_canonical", ""),
+                    "ddl_raw": getattr(obj, "ddl_raw", ""),
+                    "ddl_error": getattr(obj, "ddl_error", ""),
+                    "dependencies": list(getattr(obj, "dependencies", set())),
+                    "variant_keys": getattr(obj, "variant_keys", []),
+                    "fingerprint": getattr(obj, "fingerprint", ""),
+                    "discovered_at": getattr(obj, "discovered_at", ""),
                 }
 
             structural_data = {
                 "version": version,
-                "published_at": snapshot.published_at,
+                "published_at": published_at_value,
                 "objects": objects_serialized,
-                "discovered_order": list(snapshot.discovered_order),
+                "discovered_order": list(getattr(snapshot, "discovered_order", ())),
             }
 
-            snap_path = os.path.join(snap_dir, "structural.json")
-            self.storage.write_json(snap_path, structural_data)
+            # Escreve structural.json uma única vez (even if zero objects -> {})
+            try:
+                self.storage.write_json(snap_path, structural_data)
+            except Exception:
+                # Falha ao salvar snapshot -> não atualiza ponteiro ativo
+                raise
+
+        # 2. Salvar active.json (ponteiro) APENAS se snapshot persistiu
+        # Usa storage.write_json para consistência com load_active e atomicidade
+        active_rel_path = os.path.join(self.namespace, "active.json")
+        active_file = os.path.join(self.storage.base_dir, active_rel_path)
+        os.makedirs(os.path.dirname(active_file), exist_ok=True)
+        # Write atomically: temp file + os.replace
+        tmp_path = active_file + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {"version": version, "published_at": published_at_value},
+                f, indent=2, ensure_ascii=False,
+            )
+        os.replace(tmp_path, active_file)
 
     def activate_version(self, version: str) -> StructuralSnapshot:
         """Rota/roll-forward do ponteiro para uma versão existente."""
@@ -239,10 +263,10 @@ class Registry:
         if current_active:
             diff = diff_structural(current_active, structural_snapshot)
         else:
-            # First sync ever
+            # First sync ever - all candidate objects are "added"
             diff = {
                 "status": "published",
-                "added": [],
+                "added": list(structural_snapshot.objects.keys()),
                 "changed": {},
                 "removed": [],
                 "unchanged": [],
@@ -263,7 +287,7 @@ class Registry:
         }
 
         # Se status for publishable, salvar
-        if diff["status"] in ("published", "no_changes"):
+        if diff["status"] == "published":
             self.save_active(structural_snapshot, published=True)
 
         return report
