@@ -1,193 +1,116 @@
-# Semantic Layer — Quickstart
+# Semantic Context Engine
 
-## Local installation
+Semantic Context Engine (SCE) compiles an allowlisted warehouse into a versioned semantic catalog. Applications can publish snapshots and load them later through a read-only runtime, without a warehouse connection or model client.
 
-```bash
-pip install -e .[dev]
-```
+This repository is an internal alpha checkout. The distribution name is configured as `semantic-context-engine`, but the package has not been published. Do not assume `pip install semantic-context-engine` is available from an index. The API and snapshot format may change before a stable release; see [CHANGELOG.md](CHANGELOG.md).
 
-## Basic flow
-
-```python
-from semantic_layer import SemanticEngine, Source
-from semantic_layer.config import load_config
-import tempfile
-import os
-
-# Use a generated config and isolated temporary storage.
-with tempfile.TemporaryDirectory(prefix="semantic_") as base_dir:
-    config_path = os.path.join(base_dir, "semantic.yaml")
-    with open(config_path, "w", encoding="utf-8") as config_file:
-        config_file.write(f'''namespace: demo
-source:
-  type: custom
-objects:
-  - key: vendas_diarias
-    fqn: DEMO.GOLD.VW_VENDAS_DIARIAS
-  - key: lojas
-    fqn: DEMO.GOLD.VW_LOJAS
-storage:
-  type: local
-  uri: {base_dir}/store
-''')
-    cfg = load_config(config_path)
-
-    # Create a custom Source instance (synthetic warehouse)
-    class _TestSource(Source):
-        def __init__(self):
-            self._warehouse = {
-                "vendas_diarias": {
-                    "key": "vendas_diarias",
-                    "fqn": "DEMO.GOLD.VW_VENDAS_DIARIAS",
-                    "object_type": "VIEW",
-                    "description": "Vendas por dia, loja e produto",
-                    "hint": "Use para receita e unidades",
-                    "table_comment": None,
-                    "columns": {"DATA": "DATE", "LOJA_ID": "VARCHAR", "PRODUTO_ID": "VARCHAR",
-                                "RECEITA": "NUMBER", "UNIDADES": "NUMBER"},
-                    "ddl_raw": "create view as select 1;",
-                    "dependencies": None,
-                    "variant_discriminators": None,
-                },
-                "lojas": {
-                    "key": "lojas",
-                    "fqn": "DEMO.GOLD.VW_LOJAS",
-                    "object_type": "VIEW",
-                    "description": "Dimensão de loja",
-                    "hint": "Use para informações de loja",
-                    "table_comment": None,
-                    "columns": {"LOJA_ID": "VARCHAR", "REGIAO": "VARCHAR"},
-                    "ddl_raw": "create view as select 1;",
-                    "dependencies": None,
-                    "variant_discriminators": None,
-                },
-            }
-
-        def describe(self, key):
-            for object_key, meta in self._warehouse.items():
-                if object_key == key:
-                    return meta
-            raise KeyError(f"Key {key} not in allowlist")
-
-        def allowlist(self):
-            return tuple(self._warehouse.keys())
-
-        def all_fqns(self):
-            return tuple(v["fqn"] for v in self._warehouse.values())
-
-        def describe_many(self, keys=None):
-            if keys is None:
-                keys = self.allowlist()
-            return {k: self.describe(k) for k in keys}
-
-    source = _TestSource()
-    engine = SemanticEngine(cfg, source=source)
-
-    # Run sync (dry-run by default - no pointer created)
-    report = engine.sync(publish=False)
-    print("Dry-run report:", report)
-
-    # Run sync with publish (creates immutable snapshot + active pointer)
-    report_published = engine.sync(publish=True)
-    print("Published report:", report_published)
-```
-
-## Incremento 1 acceptance criteria
-
-| Test | What it validates |
-|------|-------------------|
-| **1.1** | First sync dry-run, no active → `dry_run`, everything in `added`, no pointer created |
-| **1.2** | Idempotence: 2nd consecutive sync → `no_changes`, active remains 1st |
-| **1.3** | Diff + `discovered_at` preserved in unchanged |
-| **1.4** | Partial allowlist: only allowlist keys appear in result |
-| **1.5** | Public sync adds allowlisted object; unchanged timestamps preserved |
-| **1.6** | Incomplete source blocks publication and keeps active intact |
-
-## Limits and extension
-
-- `FakeSource` is a synthetic fixture for tests (do not use in production).
-- For real connectors, implement the abstract `Source` class (`semantic_layer/sources/base.py`).
-- Configuration reads `semantic.yaml` in the current directory or via `SEMAPHORE_YAML_PATH` env var.
-- Isolated storage uses `storage_uri` in config; default is `~/.semantic_layer`.
-- `sync(publish=True)` writes immutable snapshot before updating the active pointer.
-- Unknown source types raise `ValueError` instead of silent `FakeSource` fallback.
-
-## CI and platform support
-
-GitHub Actions runs full pytest discovery, builds a wheel and source distribution,
-then installs each artifact in a separate virtual environment outside the checkout.
-The workflow targets Python 3.10–3.13 on Ubuntu; those matrix entries are configured
-but still need an Actions run to verify.
-The consumer smoke check imports the packaged D33 instruction resource and the
-optional DuckDB dependency without `PYTHONPATH` or editable installs. The local
-registry uses POSIX `fcntl.flock` for publication locking, so this implementation
-currently requires a POSIX platform; Windows is not covered or claimed as supported.
-
-## Quickstart with demo (isolated storage)
-
-The demo uses an internal `TemporaryDirectory` and does not persist in `~/.semantic_layer`:
+## Install from this checkout
 
 ```bash
-python3 examples/demo/run_diff.py
-```
-# DuckDB com conexão da aplicação
-
-DuckDB é um extra opcional; a biblioteca não cria nem fecha a conexão. Instale
-`semantic-layer[duckdb]` no consumidor e injete uma conexão DB-API já aberta.
-Para o enriquecimento, injete também um adaptador `StructuredLLM`; nenhum SDK
-de modelo faz parte do núcleo:
-
-```python
-import duckdb
-from semantic_layer import SemanticEngine, DeterministicFakeLLM, StructuredLLM
-from semantic_layer.config import SemanticConfig
-from semantic_layer.sources.duckdb import DuckDBSource
-
-objects = [
-    {"key": "sales", "fqn": "main.sales"},
-    {"key": "stores", "fqn": "main.stores"},
-]
-connection = duckdb.connect("analytics.duckdb", read_only=True)
-config = SemanticConfig({"namespace": "analytics", "source": {"type": "duckdb"},
-                         "objects": objects,
-                         "storage": {"uri": "./semantic-catalog"}})
-engine = SemanticEngine(config, source=DuckDBSource(connection, objects),
-                        llm=DeterministicFakeLLM())  # substitua por seu adapter
-preview = engine.sync(enrich=True)               # dry-run; não grava catálogo
-published = engine.sync(publish=True, enrich=True)  # publicador autorizado
-view = engine.load_active()
-semantic = engine.load_semantic()
-# Fechamento pertence ao consumidor: connection.close()
-```
-
-Somente os `objects` fornecidos ao `DuckDBSource` podem ser descritos. FQNs
-aceitam `tabela`, `schema.tabela` ou `catalog.schema.tabela`; formas curtas
-são aceitas somente quando resolvem para um único catálogo conectado, e
-homônimos geram erro explícito pedindo o FQN completo. O adapter lê
-colunas, tipos e comentários; DDL de views é best-effort pelo catálogo DuckDB.
-Ele não lê linhas cruas; ao chamar `sync(enrich=True)`, valida o grão com
-consultas agregadas. Configure `enrichment.query_budget_per_object` (padrão 2)
-para limitar essas consultas. Sem capacidade de agregação, o grão é marcado
-como `unverified` com limitação explícita. Tabelas físicas não têm DDL retornado
-pelo adapter e registram essa indisponibilidade.
-
-## Demonstração vertical sintética
-
-`examples/demo/run_vertical.py` executa uma demonstração completa e isolada:
-DuckDB em memória (`sales`, `stores`, `monthly_targets`, `events`), catálogo
-estrutural, fake `StructuredLLM`, validação agregada de grão e relações,
-override humano, publicação versionada e leitura com `load_view` como
-consumidor. Não usa dados reais nem um provedor LLM. Instale o extra DuckDB e
-rode:
-
-```bash
-python -m pip install '.[duckdb]'
+python -m pip install '.[dev,duckdb]'
 python examples/demo/run_vertical.py
 ```
 
-O helper `append_tool_instructions(prompt, tool_enabled=...)` carrega o bloco
-D33 empacotado. O consumidor deve passar `True` somente se a ferramenta estiver
-na lista final habilitada; com `False`, o prompt original é devolvido sem
-alteração.
+The synthetic vertical creates a DuckDB database in memory, compiles and validates metadata, applies human overrides, publishes a snapshot, and reads it through the consumer API. Its fake `StructuredLLM` is deterministic test/demo code, not a production model adapter.
 
-Este incremento não implementa inferência de discriminadores nem hierarquias.
+## Use DuckDB from an application
+
+```python
+import duckdb
+from semantic_context_engine import SemanticEngine, LocalStorage
+from semantic_context_engine.config import SemanticConfig
+from semantic_context_engine.registry import Registry
+from semantic_context_engine.sources.duckdb import DuckDBSource
+
+objects = [{"key": "sales", "fqn": "main.sales"}]
+connection = duckdb.connect("analytics.duckdb", read_only=True)
+config = SemanticConfig({
+    "namespace": "analytics",
+    "source": {"type": "duckdb"},
+    "objects": objects,
+    "storage": {"uri": "./semantic-catalog"},
+})
+engine = SemanticEngine(
+    config,
+    source=DuckDBSource(connection, objects),
+)
+preview = engine.sync()                 # dry run
+published = engine.sync(publish=True)   # publisher process
+view = engine.load_view(scope=["sales", "stores"])  # UI/tool scope hint, not an ACL
+catalog_tool = view.as_tool()           # one callable agent tool
+index = catalog_tool()                  # {status, catalog_version, override_revision, data}
+detail = catalog_tool(["sales"], columns=["revenue"])
+connection.close()                       # connection lifecycle belongs to caller
+```
+
+Only configured DuckDB objects can be described. The adapter reads metadata and issues bounded aggregate queries for grain and relationship checks; it does not return raw rows. Missing DDL is reported as best-effort metadata. A relation proposal is not approval: aggregate validation determines its status, and forbidden overrides skip validation.
+
+## Extension contracts
+
+- `Source` describes allowlisted objects and declares its SQL dialect and optional aggregate capabilities. DuckDB is the reference adapter.
+- `StorageProtocol` uses namespace-relative keys and requires exclusive artifact creation, compare-and-swap, and locking. `LocalStorage` and in-process `MemoryStorage` implement it. `file://` and local paths select filesystem storage; `memory://` selects ephemeral storage. Other schemes fail explicitly until a backend is implemented.
+- A consumer may inject a provider-neutral `StructuredLLM`; no model SDK is required by the core. The adapter receives a typed JSON schema and a 30-second transport timeout, which it must enforce itself. The core retries each stage at most once (two attempts total); it does not claim to cancel a blocking synchronous request.
+
+The runtime reads only published catalogs and overrides. The local filesystem backend uses POSIX `fcntl` locks; supported environments are POSIX systems that provide `fcntl` (the CI validates Ubuntu). Windows support is not claimed. Cloud storage and warehouse adapters are not included.
+
+### Alpha runtime API change
+
+In this internal alpha, `RuntimeView.as_tool()` now returns the single callable
+catalog tool. Call it with no arguments for the index or with 1–3 object keys
+and optional selected columns for details. The callable always returns a
+`status` (`fresh`, `stale`, or `unavailable`), catalog version, override
+revision, and `data`. Direct `index()` and `detail()` methods remain available.
+This replaces the earlier behavior where calling `as_tool()` immediately
+returned an index and passing arguments to `as_tool` performed a detail lookup.
+The runtime checks active snapshot and override revisions on every call, even
+while cached, and reloads a coherent bundle when either revision changes.
+The optional `scope` filters keys and rejects out-of-scope requests; it is a
+retrieval boundary for this view, not an authorization control. The tool wrapper
+defaults to a 64 KiB serialized payload ceiling and returns
+`payload_budget_exceeded` rather than silently truncating results. Formula
+expressions served to consumers are limited to validated additive `SUM(x)` or
+`SUM(x) / SUM(y)` ratio-of-sums forms over numeric additive base columns; such
+validation is schema-level only and does not claim data coverage verification.
+
+## Development checks
+
+```bash
+python -m pytest -q
+python -m build
+```
+
+GitHub Actions is configured for Ubuntu and Python 3.10–3.13. The matrix has not been verified for this working branch until Actions runs on its commit. CI discovers the full pytest suite, checks Ruff lint and formatting, and runs mypy with untyped function bodies checked across the complete `src/semantic_context_engine` package. It builds wheel and sdist, checks metadata with Twine, and installs core-only wheel, wheel with DuckDB, and sdist with DuckDB into separate virtual environments. The wheel and sdist consumers run the vertical demo outside the checkout without editable installs or `PYTHONPATH`; the core-only install checks the CLI and packaged instruction resource. The `semantic` CLI remains available for local inspection and publication.
+
+
+### Engine import migration
+
+`SemanticEngine` is implemented in `semantic_context_engine.engine` and exported
+from the package root. The previous `semantic_context_engine.config.SemanticEngine`
+import remains as a compatibility alias for this release; `SemanticConfig` and
+`load_config` remain in `semantic_context_engine.config`. The removed top-level
+`semantic_layer` package is not restored.
+
+
+### Structural snapshot schema
+
+New structural snapshots are written with `schema_version: 1`, independent of the
+package version. Reads of the unversioned alpha shape are validated and migrated
+in memory with documented defaults; the original immutable artifact is not
+rewritten. Unknown fields, malformed artifacts, and unsupported schema versions
+fail closed. Export and rebuild from the source to move an unsupported artifact
+forward.
+
+### Error boundaries
+
+Public sync reports, CLI output, relationship cautions, and runtime availability
+messages use stable generic labels for adapter and backend failures. Original
+exceptions remain available as chained causes for internal debugging; callers
+should handle `SourceError`, `StorageError`, `ProviderError`,
+`UnsupportedCapabilityError`, and the validation/conflict subclasses. Reports
+preserve detailed messages for locally generated metadata validation errors for
+compatibility. Configuration, override, snapshot, semantic artifact, report,
+source capability, provider stage output, and relationship metric boundaries
+have explicit contracts. Provider stage outputs and persisted JSON artifacts use
+Pydantic; some in-memory orchestration records remain typed dataclasses or
+runtime-checked mappings. These internal representations are not separate stable
+consumer APIs.

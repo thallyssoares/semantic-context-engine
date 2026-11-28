@@ -1,17 +1,17 @@
 """Focused structural behavior tests retained from the original increment suite."""
+
 from copy import deepcopy
 
 import pytest
 
-from semantic_layer.config import SemanticConfig, SemanticEngine
-from semantic_layer.diff import diff_structural
-from semantic_layer.models import StructuralSnapshot
-from semantic_layer.normalization import (
-    canonical_ddl,
+from semantic_context_engine.config import SemanticConfig, SemanticEngine
+from semantic_context_engine.diff import diff_structural
+from semantic_context_engine.models import StructuralSnapshot
+from semantic_context_engine.normalization import (
     compute_fingerprint,
     normalize_object_metadata,
 )
-from semantic_layer.sources.fake import FakeSource
+from semantic_context_engine.sources.fake import FakeSource
 
 
 @pytest.fixture
@@ -21,10 +21,7 @@ def fake_source():
 
 @pytest.fixture
 def sample_objects(fake_source):
-    return {
-        key: normalize_object_metadata(raw)
-        for key, raw in fake_source.describe_many().items()
-    }
+    return {key: normalize_object_metadata(raw) for key, raw in fake_source.describe_many().items()}
 
 
 @pytest.fixture
@@ -50,12 +47,14 @@ def candidate_snapshot_same(sample_objects):
 
 def test_11_first_sync_dry_run_has_no_active_snapshot(fake_source, tmp_path):
     raw = fake_source.describe_many()
-    config = SemanticConfig({
-        "namespace": "increment1",
-        "source": {"type": "fake"},
-        "objects": [{"key": key, "fqn": item["fqn"]} for key, item in raw.items()],
-        "storage": {"uri": str(tmp_path)},
-    })
+    config = SemanticConfig(
+        {
+            "namespace": "increment1",
+            "source": {"type": "fake"},
+            "objects": [{"key": key, "fqn": item["fqn"]} for key, item in raw.items()],
+            "storage": {"uri": str(tmp_path)},
+        }
+    )
     engine = SemanticEngine(config, source=fake_source)
 
     report = engine.sync(publish=False)
@@ -128,10 +127,12 @@ def test_19_comment_removal_preserves_sql_comment_markers_inside_literals():
         "columns": {"DASH": "VARCHAR", "BLOCK": "VARCHAR"},
     }
     ddl = "CREATE VIEW literal_view AS SELECT 'left--right' AS dash, '/* keep */' AS block"
-    with_comments = normalize_object_metadata({
-        **base,
-        "ddl_raw": ddl + " /* actual block comment */ -- actual line comment\n",
-    })
+    with_comments = normalize_object_metadata(
+        {
+            **base,
+            "ddl_raw": ddl + " /* actual block comment */ -- actual line comment\n",
+        }
+    )
     without_comments = normalize_object_metadata({**base, "ddl_raw": ddl})
 
     assert with_comments.ddl_error is None

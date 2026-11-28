@@ -6,7 +6,7 @@ Este script demonstra o Critério de Aceite 1.3 do Incremento 1:
 - Primeiro sync publica {vendas_diarias, lojas}
 - Segundo sync entra metas_mensais -> added=[metas_mensais], vendas_diarias/lojas mantêm discovered_at original
 
-O storage é isolado em diretório temporário (não toca em ~/.semantic_layer).
+O storage é isolado em diretório temporário (não toca em ~/.semantic_context_engine).
 """
 
 import json
@@ -15,24 +15,18 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Resolve semantic_layer path relative to this script
-# Script: examples/demo/run_diff.py
-# Raiz do transfer: /var/lib/openbot/OpenBot/Shared/Transfers/59081240-0e15-4d84-8e44-25fed305babb/
-# semantic_layer está ao lado de examples/: <raiz>/semantic_layer/
-_TRANSFER_ROOT = Path(__file__).parent.parent.parent
-if str(_TRANSFER_ROOT) not in sys.path:
-    sys.path.insert(0, str(_TRANSFER_ROOT))
-if os.path.isdir(os.path.join(_TRANSFER_ROOT, "semantic_layer")):
-    if str(os.path.join(_TRANSFER_ROOT, "semantic_layer")) not in sys.path:
-        sys.path.insert(0, os.path.join(_TRANSFER_ROOT, "semantic_layer"))
+# Allow running this example directly from a source checkout.
+_SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src"
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
 
-from semantic_layer.models import (
+from semantic_context_engine.models import (
     ObjectSnapshot, ColumnMeta, StructuralSnapshot, VariantKey
 )
-from semantic_layer.normalization import normalize_object_metadata
-from semantic_layer.sources.fake import FakeSource
-from semantic_layer.diff import diff_structural
-from semantic_layer.registry import Registry, LocalStorage
+from semantic_context_engine.normalization import normalize_object_metadata
+from semantic_context_engine.sources.fake import FakeSource
+from semantic_context_engine.diff import diff_structural
+from semantic_context_engine.registry import Registry, LocalStorage
 
 
 def run_diff_demo():
@@ -42,7 +36,7 @@ def run_diff_demo():
     print("=" * 60)
     print()
 
-    # Usar diretório temporário para storage (isola de ~/.semantic_layer)
+    # Usar diretório temporário para storage (isola de ~/.semantic_context_engine)
     with tempfile.TemporaryDirectory(prefix="semantic_demo_") as base_dir:
         # Criar source fake com os 3 objects
         source = FakeSource()

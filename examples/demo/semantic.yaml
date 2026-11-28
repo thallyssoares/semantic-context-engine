@@ -18,4 +18,4 @@ objects:
     hint: "Use para comparação de meta vs receita"
 storage:
   type: local
-  uri: ~/.semantic_layer/demo
+  uri: ~/.semantic_context_engine/demo
