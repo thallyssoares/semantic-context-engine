@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-from abc import ABC
 from typing import Dict, List, Optional, Tuple
 
-from semantic_layer.models import (
-    ObjectSnapshot, ColumnMeta, VariantKey,
-)
-from semantic_layer.sources.base import Source
+from semantic_context_engine.sources.base import Source, SourceCapabilities
 
 
 # Dados sintéticos do warehouse de exemplo (compatível com a spec §6.1)
@@ -29,7 +25,7 @@ _FAKE_WAREHOUSE: Dict[str, dict] = {
             "RECEITA": "NUMBER",
             "UNIDADES": "NUMBER",
         },
-        "ddl_raw": "create view DEMO.GOLD.VW_VENDAS_DIARIAS as select * from DEMO.SILVER.VENDAS /* {\"app\":\"dbt\",\"dbt_version\":\"1.11.2\"} */;",
+        "ddl_raw": 'create view DEMO.GOLD.VW_VENDAS_DIARIAS as select * from DEMO.SILVER.VENDAS /* {"app":"dbt","dbt_version":"1.11.2"} */;',
         "dependencies": ["DEMO.SILVER.VENDAS"],
         "variant_discriminators": None,
     },
@@ -76,6 +72,10 @@ class FakeSource(Source):
 
     def __init__(self, warehouse: Optional[Dict[str, dict]] = None):
         self._warehouse = warehouse or _FAKE_WAREHOUSE
+
+    @property
+    def capabilities(self) -> SourceCapabilities:
+        return SourceCapabilities(ddl=True)
 
     # --- Source ABC ---
 

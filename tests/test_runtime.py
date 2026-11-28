@@ -1,19 +1,35 @@
 """Read-only runtime view tests using only a synthetic local catalog."""
-import json
 
-from semantic_layer import load_view
-from semantic_layer.config import SemanticConfig, SemanticEngine
-from semantic_layer.enrichment import DeterministicFakeLLM
-from semantic_layer.registry import LocalStorage, Registry
-from semantic_layer.runtime import RuntimeView
-from semantic_layer.sources.fake import FakeSource
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+from semantic_context_engine import load_view
+from semantic_context_engine.config import SemanticConfig, SemanticEngine
+from semantic_context_engine.enrichment import DeterministicFakeLLM
+from semantic_context_engine.registry import Registry
+from semantic_context_engine.runtime import RuntimeView
+from semantic_context_engine.sources.fake import FakeSource
+from semantic_context_engine.storage import LocalStorage, MemoryStorage
 
 
 def _published(tmp_path):
-    cfg = SemanticConfig({"namespace": "runtime_test", "source": {"type": "fake"},
-        "objects": [{"key": k, "fqn": f"DEMO.GOLD.{k.upper()}"}
-                    for k in ("vendas_diarias", "lojas", "metas_mensais")],
-        "storage": {"uri": str(tmp_path)}, "relations": {"max_pairs_per_run": 20}})
+    fake_names = {
+        "vendas_diarias": "VW_VENDAS_DIARIAS",
+        "lojas": "VW_LOJAS",
+        "metas_mensais": "VW_METAS_MENSAIS",
+    }
+    cfg = SemanticConfig(
+        {
+            "namespace": "runtime_test",
+            "source": {"type": "fake"},
+            "objects": [
+                {"key": k, "fqn": f"DEMO.GOLD.{fake_names[k]}"}
+                for k in ("vendas_diarias", "lojas", "metas_mensais")
+            ],
+            "storage": {"uri": str(tmp_path)},
+            "relations": {"max_pairs_per_run": 20},
+        }
+    )
     source = FakeSource()
     llm = DeterministicFakeLLM()
     registry = Registry(LocalStorage(str(tmp_path)), cfg.namespace)
@@ -28,42 +44,108 @@ def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
     semantic = registry.load_semantic()
     semantic["entities"]["vendas_diarias"]["hierarchies"] = [["REGIAO", "LOJA_ID"]]
     semantic["relationships"] = [
-        {"id": f"r{i}", "type": "join", "source": "vendas_diarias", "target": "lojas",
-         "source_keys": ["LOJA_ID"], "target_keys": ["LOJA_ID"], "verdict": "accepted",
-         "metrics": {"cardinality": "N:1", "fanout": i + 1, "source_match_rate": .99,
-                     "target_match_rate": .98}, "served": True}
-        for i in range(3)]
-    semantic["relationships"].extend([
-        {"id": f"other{i}", "type": "join", "source": "vendas_diarias", "target": "metas_mensais",
-         "source_keys": ["LOJA_ID"], "target_keys": ["LOJA_ID"], "verdict": verdict,
-         "metrics": {"cardinality": "N:1", "fanout": fanout, "source_match_rate": .99,
-                     "target_match_rate": .98}, "served": True}
-        for i, (verdict, fanout) in enumerate([("warning_many_to_many", 4), ("accepted", 3),
-                                                ("accepted", 1)])])
+        {
+            "id": f"r{i}",
+            "type": "join",
+            "source": "vendas_diarias",
+            "target": "lojas",
+            "source_keys": ["LOJA_ID"],
+            "target_keys": ["LOJA_ID"],
+            "verdict": "accepted",
+            "metrics": {
+                "cardinality": "N:1",
+                "fanout": i + 1,
+                "source_match_rate": 0.99,
+                "target_match_rate": 0.98,
+            },
+            "served": True,
+        }
+        for i in range(3)
+    ]
+    semantic["relationships"].extend(
+        [
+            {
+                "id": f"other{i}",
+                "type": "join",
+                "source": "vendas_diarias",
+                "target": "metas_mensais",
+                "source_keys": ["LOJA_ID"],
+                "target_keys": ["LOJA_ID"],
+                "verdict": verdict,
+                "metrics": {
+                    "cardinality": "N:1",
+                    "fanout": fanout,
+                    "source_match_rate": 0.99,
+                    "target_match_rate": 0.98,
+                },
+                "served": True,
+            }
+            for i, (verdict, fanout) in enumerate(
+                [("warning_many_to_many", 4), ("accepted", 3), ("accepted", 1)]
+            )
+        ]
+    )
     registry.storage.write_json(
-        f"{cfg.namespace}/snapshots/{registry.load_active().version}/semantic.json", semantic)
-    registry.save_overrides({"schema_version": 1,
-        "entities": {"vendas_diarias": {"description": "Descrição humana",
-            "grain": ["DATA", "LOJA_ID"], "columns": {"RECEITA": {
-                "role": "additive_measure", "description": "Receita líquida",
-                "formula": {"recompute_from": ["SEGREDO"]}},
-                "AUSENTE": {"formula": {"recompute_from": ["SEGREDO"]}}}}},
-        "relationships": [
-            {"id": "human_forbidden", "type": "forbidden", "source": "vendas_diarias",
-             "target": "lojas", "source_columns": ["LOJA_ID"], "target_columns": ["LOJA_ID"],
-             "reason": "Agregue antes da junção."},
-            {"id": "unsafe", "type": "join", "source": "vendas_diarias", "target": "lojas",
-             "source_columns": ["MISSING"], "target_columns": ["LOJA_ID"], "reason": "bad"}]})
+        f"{cfg.namespace}/snapshots/{registry.load_active().version}/semantic.json",
+        semantic,
+    )
+    registry.save_overrides(
+        {
+            "schema_version": 1,
+            "entities": {
+                "vendas_diarias": {
+                    "description": "Descrição humana",
+                    "grain": ["DATA", "LOJA_ID"],
+                    "columns": {
+                        "RECEITA": {
+                            "role": "additive_measure",
+                            "description": "Receita líquida",
+                            "formula": {"recompute_from": ["SEGREDO"]},
+                        },
+                        "AUSENTE": {"formula": {"recompute_from": ["SEGREDO"]}},
+                    },
+                }
+            },
+            "relationships": [
+                {
+                    "id": "human_forbidden",
+                    "type": "forbidden",
+                    "source": "vendas_diarias",
+                    "target": "lojas",
+                    "source_columns": ["LOJA_ID"],
+                    "target_columns": ["LOJA_ID"],
+                    "reason": "Agregue antes da junção.",
+                },
+                {
+                    "id": "unsafe",
+                    "type": "join",
+                    "source": "vendas_diarias",
+                    "target": "lojas",
+                    "source_columns": ["MISSING"],
+                    "target_columns": ["LOJA_ID"],
+                    "reason": "bad",
+                },
+            ],
+        }
+    )
 
     class ReadOnlyStorage(LocalStorage):
-        def write_json(self, *args, **kwargs): raise AssertionError("runtime attempted write_json")
-        def write_json_exclusive(self, *args, **kwargs): raise AssertionError("runtime attempted write")
-        def compare_and_swap_json(self, *args, **kwargs): raise AssertionError("runtime attempted CAS")
+        def write_json(self, *args, **kwargs):
+            raise AssertionError("runtime attempted write_json")
+
+        def write_json_exclusive(self, *args, **kwargs):
+            raise AssertionError("runtime attempted write")
+
+        def compare_and_swap_json(self, *args, **kwargs):
+            raise AssertionError("runtime attempted CAS")
 
     runtime = load_view(ReadOnlyStorage(str(tmp_path)), cfg.namespace)
-    index = runtime.as_tool()
-    assert len(index) == 3 and set(index[0]) == {"chave", "tabela", "descricao"}, index
-    response = runtime.as_tool(["vendas_diarias", "lojas"], columns=["RECEITA"])
+    tool = runtime.as_tool()
+    index = tool()
+    assert index["status"] == "fresh" and len(index["data"]) == 3
+    assert set(index["data"][0]) == {"chave", "tabela", "descricao"}
+    response = tool(["vendas_diarias", "lojas"], columns=["RECEITA"])
+    response = response["data"]
     sales = response["objetos"][0]
     assert sales["grao"] == ["DATA", "LOJA_ID"]
     assert sales["colunas"][0]["descricao"] == "Receita líquida"
@@ -76,7 +158,10 @@ def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
     assert len(response["cruzamentos_com_outros"]) == 2
     assert [r["fanout"] for r in response["cruzamentos_com_outros"]] == [1, 3]
     assert len(response["override_conflicts"]) == 4
-    assert {c["reason"] for c in response["override_conflicts"]} == {"column_reference_missing"}
+    assert {c["reason"] for c in response["override_conflicts"]} == {
+        "column_reference_missing",
+        "formula_unverified_or_invalid",
+    }
     over_limit = runtime.detail(["a", "b", "c", "d"])
     assert over_limit["disponivel"] is False
     duplicate = runtime.detail(["lojas", "lojas"])
@@ -84,7 +169,7 @@ def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
 
     # The generated accepted join above is superseded by the human prohibition
     # in every public runtime surface; the stored override remains intact.
-    via_tool = runtime.as_tool(["vendas_diarias", "lojas"])
+    via_tool = tool(["vendas_diarias", "lojas"])["data"]
     forbidden = via_tool["cruzamentos_entre_eles"][0]
     assert forbidden["id"] == "human_forbidden"
     assert forbidden["tipo"] == "forbidden" and forbidden["servida"] is False
@@ -93,23 +178,352 @@ def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
     assert all(r["servida"] for r in response["cruzamentos_com_outros"])
 
 
+def test_runtime_human_declared_join_is_not_reported_as_approved(tmp_path):
+    cfg, registry = _published(tmp_path)
+    registry.save_overrides(
+        {
+            "schema_version": 1,
+            "relationships": [
+                {
+                    "id": "human-declared-store-join",
+                    "type": "join",
+                    "source": "vendas_diarias",
+                    "target": "lojas",
+                    "source_columns": ["LOJA_ID"],
+                    "target_columns": ["LOJA_ID"],
+                    "reason": "Declarado pelo time, ainda não validado.",
+                }
+            ],
+        }
+    )
+    relation = load_view(LocalStorage(str(tmp_path)), cfg.namespace).as_tool()(
+        ["vendas_diarias", "lojas"]
+    )["data"]["cruzamentos_entre_eles"][0]
+    assert relation["tipo"] == "join"
+    assert relation["veredito"] == "not_checked"
+    assert relation["servida"] is False
+
+
 def test_runtime_stale_cache_and_unavailable_without_cache(tmp_path):
     cfg, registry = _published(tmp_path)
 
     class FlakyStorage(LocalStorage):
         fail = False
+
         def read_json(self, *args, **kwargs):
-            if self.fail: raise OSError("synthetic storage outage")
+            if self.fail:
+                raise OSError("synthetic storage outage")
             return super().read_json(*args, **kwargs)
 
     storage = FlakyStorage(str(tmp_path))
     view = RuntimeView(storage, cfg.namespace, ttl_seconds=0)
-    assert len(view.as_tool()) == 3
+    tool = view.as_tool()
+    assert tool()["status"] == "fresh" and len(tool()["data"]) == 3
     storage.fail = True
-    stale = view.as_tool(["lojas"])
-    assert stale["disponivel"] is True and stale["estado"] == "stale", stale
+    stale_index = tool()
+    assert stale_index["status"] == "stale" and len(stale_index["data"]) == 3
+    stale = tool(["lojas"])
+    assert stale["status"] == "stale" and stale["data"]["disponivel"] is True, stale
 
     empty = RuntimeView(FlakyStorage(str(tmp_path / "missing")), "missing_ns", ttl_seconds=0)
-    unavailable = empty.as_tool()
-    assert unavailable["disponivel"] is False and "FileNotFoundError" in unavailable["motivo"]
+    unavailable = empty.as_tool()()
+    assert (
+        unavailable["status"] == "unavailable"
+        and "storage_unavailable" in unavailable["data"]["motivo"]
+    )
     assert not (tmp_path / "missing").exists(), "runtime must not create storage directories"
+
+
+def test_runtime_detects_override_revision_change_inside_ttl(tmp_path):
+    cfg, registry = _published(tmp_path)
+    view = RuntimeView(LocalStorage(str(tmp_path)), cfg.namespace, ttl_seconds=600)
+    tool = view.as_tool()
+    first = tool()
+    assert first["status"] == "fresh"
+    old_revision = first["override_revision"]
+    registry.save_overrides(
+        {
+            "schema_version": 1,
+            "entities": {"vendas_diarias": {"description": "Descrição humana nova"}},
+            "relationships": [],
+        }
+    )
+    updated = tool()
+    assert updated["status"] == "fresh"
+    assert updated["override_revision"] != old_revision
+    item = next(row for row in updated["data"] if row["chave"] == "vendas_diarias")
+    assert item["descricao"] == "Descrição humana nova"
+
+
+def test_runtime_scope_payload_budget_and_concurrent_reads(tmp_path):
+    cfg, registry = _published(tmp_path)
+    view = RuntimeView(
+        LocalStorage(str(tmp_path)),
+        cfg.namespace,
+        scope=["lojas", "vendas_diarias"],
+        payload_budget_bytes=65536,
+    )
+    tool = view.as_tool()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _n: tool(["lojas"]), range(32)))
+    versions = {result["catalog_version"] for result in results}
+    revisions = {result["override_revision"] for result in results}
+    assert len(versions) == 1 and len(revisions) == 1
+    assert all(result["status"] == "fresh" for result in results)
+    assert {row["chave"] for row in tool()["data"]} == {"lojas", "vendas_diarias"}
+    out_of_scope = tool(["metas_mensais"])
+    assert out_of_scope["status"] == "unavailable"
+    assert "fora do escopo" in out_of_scope["data"]["motivo"]
+
+    tiny = RuntimeView(
+        LocalStorage(str(tmp_path)), cfg.namespace, payload_budget_bytes=256
+    ).as_tool()
+    too_large = tiny(["vendas_diarias", "lojas"])
+    assert too_large["status"] == "unavailable"
+    assert too_large["data"]["motivo"] == "payload_budget_exceeded"
+
+
+def test_runtime_payload_budget_exact_boundary(tmp_path):
+    cfg, registry = _published(tmp_path)
+    storage = LocalStorage(str(tmp_path))
+    wide = RuntimeView(storage, cfg.namespace, payload_budget_bytes=65536).as_tool()
+    expected = wide(["lojas"])
+    size = len(json.dumps(expected, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+    below = RuntimeView(storage, cfg.namespace, payload_budget_bytes=size - 1).as_tool()(["lojas"])
+    exact = RuntimeView(storage, cfg.namespace, payload_budget_bytes=size).as_tool()(["lojas"])
+    above = RuntimeView(storage, cfg.namespace, payload_budget_bytes=size + 1).as_tool()(["lojas"])
+    assert below["status"] == "unavailable"
+    assert below["data"]["motivo"] == "payload_budget_exceeded"
+    assert exact == expected
+    assert above == expected
+
+
+def test_runtime_rejects_formula_that_reuses_output_as_its_own_base(tmp_path):
+    cfg, registry = _published(tmp_path)
+    registry.save_overrides(
+        {
+            "schema_version": 1,
+            "entities": {
+                "vendas_diarias": {
+                    "columns": {
+                        "RECEITA": {
+                            "role": "non_additive_measure",
+                            "formula": {
+                                "expression": "SUM(RECEITA) / SUM(UNIDADES)",
+                                "recompute_from": ["RECEITA", "UNIDADES"],
+                                "aggregation": "ratio_of_sums",
+                            },
+                        },
+                        "UNIDADES": {"role": "additive_measure"},
+                    }
+                }
+            },
+            "relationships": [],
+        }
+    )
+    tool = RuntimeView(LocalStorage(str(tmp_path)), cfg.namespace).as_tool()
+    detail = tool(["vendas_diarias"], columns=["RECEITA"])["data"]
+    assert detail["objetos"][0]["taxas_nunca_somar"] == []
+    assert any(
+        item["field"] == "formula" and item["reason"] == "formula_unverified_or_invalid"
+        for item in detail["override_conflicts"]
+    )
+
+
+def test_runtime_refuses_mixed_bundle_when_override_changes_during_refresh(tmp_path):
+    cfg, registry = _published(tmp_path)
+
+    class RacingStorage(LocalStorage):
+        raced = False
+
+        def read_json(self, key):
+            value = super().read_json(key)
+            if key.endswith("/semantic.json") and not self.raced:
+                self.raced = True
+                Registry(self, cfg.namespace).save_overrides(
+                    {
+                        "schema_version": 1,
+                        "entities": {"vendas_diarias": {"description": "concurrent edit"}},
+                        "relationships": [],
+                    }
+                )
+            return value
+
+    storage = RacingStorage(str(tmp_path))
+    tool = RuntimeView(storage, cfg.namespace, ttl_seconds=0).as_tool()
+    first = tool()
+    assert first["status"] == "unavailable"
+    assert "storage_unavailable" in first["data"]["motivo"]
+    second = tool()
+    assert second["status"] == "fresh"
+    row = next(item for item in second["data"] if item["chave"] == "vendas_diarias")
+    assert row["descricao"] == "concurrent edit"
+
+
+def test_runtime_refuses_mixed_bundle_when_active_snapshot_changes_during_refresh(
+    tmp_path,
+):
+    cfg, registry = _published(tmp_path)
+    original = registry.load_active()
+    semantic = registry.load_semantic(original.version)
+    from semantic_context_engine.models import StructuralSnapshot
+
+    second = StructuralSnapshot(
+        version=original.version + "-concurrent",
+        published_at=original.published_at,
+        objects=original.objects,
+        discovered_order=original.discovered_order,
+    )
+    registry.publish(
+        second, semantic_data=semantic, expected_pointer=registry.read_active_pointer()
+    )
+    registry.activate_version(original.version)
+
+    class RacingStorage(LocalStorage):
+        raced = False
+
+        def read_json(self, key):
+            value = super().read_json(key)
+            if key.endswith("/semantic.json") and not self.raced:
+                self.raced = True
+                Registry(self, cfg.namespace).activate_version(second.version)
+            return value
+
+    storage = RacingStorage(str(tmp_path))
+    tool = RuntimeView(storage, cfg.namespace, ttl_seconds=0).as_tool()
+    raced = tool()
+    assert raced["status"] == "unavailable"
+    assert "storage_unavailable" in raced["data"]["motivo"]
+    fresh = tool()
+    assert fresh["status"] == "fresh"
+    assert fresh["catalog_version"] == registry.read_active_pointer()["version"]
+
+
+def test_runtime_emits_only_supported_ratio_of_sums_formula():
+    warehouse = {
+        "metrics": {
+            "key": "metrics",
+            "fqn": "DEMO.GOLD.METRICS",
+            "object_type": "TABLE",
+            "description": "Metrics",
+            "hint": "",
+            "table_comment": None,
+            "columns": {
+                "RATE": "DOUBLE",
+                "NUM": "DOUBLE",
+                "DEN": "DOUBLE",
+                "ID": "INTEGER",
+            },
+            "ddl_raw": "",
+            "dependencies": [],
+            "variant_discriminators": None,
+        }
+    }
+    cfg = SemanticConfig(
+        {
+            "namespace": "formula_runtime",
+            "source": {"type": "fake"},
+            "objects": [{"key": "metrics", "fqn": "DEMO.GOLD.METRICS"}],
+            "storage": {"uri": "memory://"},
+        }
+    )
+    source = FakeSource(warehouse)
+    llm = DeterministicFakeLLM(
+        {
+            "families": {
+                "columns": [
+                    {
+                        "name": "RATE",
+                        "family": "rates",
+                        "role": "non_additive_measure",
+                        "description": "",
+                        "recompute_from": [],
+                        "evidence": "fixture",
+                    },
+                    {
+                        "name": "NUM",
+                        "family": "metrics",
+                        "role": "additive_measure",
+                        "description": "",
+                        "recompute_from": [],
+                        "evidence": "fixture",
+                    },
+                    {
+                        "name": "DEN",
+                        "family": "metrics",
+                        "role": "additive_measure",
+                        "description": "",
+                        "recompute_from": [],
+                        "evidence": "fixture",
+                    },
+                    {
+                        "name": "ID",
+                        "family": "identity",
+                        "role": "id",
+                        "description": "",
+                        "recompute_from": [],
+                        "evidence": "fixture",
+                    },
+                ]
+            },
+            "synthesis": {"grain": ["ID"], "time_column": None, "limitations": []},
+        }
+    )
+    registry = Registry(MemoryStorage(), cfg.namespace)
+    engine = SemanticEngine(cfg, registry=registry, source=source, llm=llm)
+    assert engine.sync(publish=True, enrich=True)["status"] == "published"
+    registry.save_overrides(
+        {
+            "schema_version": 1,
+            "entities": {
+                "metrics": {
+                    "columns": {
+                        "RATE": {
+                            "role": "non_additive_measure",
+                            "formula": {
+                                "expression": "SUM(NUM) / SUM(DEN)",
+                                "recompute_from": ["NUM", "DEN"],
+                                "aggregation": "ratio_of_sums",
+                            },
+                        }
+                    }
+                }
+            },
+            "relationships": [],
+        }
+    )
+    detail = engine.load_view().as_tool()(["metrics"], columns=["RATE"])["data"]
+    formula = detail["objetos"][0]["taxas_nunca_somar"][0]
+    assert formula["formula"] == "SUM(NUM) / SUM(DEN)"
+    assert formula["formula_status"] == "schema_valid_unverified"
+
+    # A malformed human rate formula must not fall back to an inherited LLM
+    # formula or expose a partial formula as if it had been approved.
+    registry.save_overrides(
+        {
+            "schema_version": 1,
+            "entities": {
+                "metrics": {
+                    "columns": {
+                        "RATE": {
+                            "role": "non_additive_measure",
+                            "formula": {
+                                "expression": "SUM(NUM) / SUM(SECRET)",
+                                "recompute_from": ["NUM", "MISSING"],
+                                "aggregation": "ratio_of_sums",
+                            },
+                        }
+                    }
+                }
+            },
+            "relationships": [],
+        }
+    )
+    unsafe_detail = engine.load_view().as_tool()(["metrics"], columns=["RATE"])["data"]
+    unsafe_rate = unsafe_detail["objetos"][0]["colunas"][0]
+    assert "formula" not in unsafe_rate and "recalcular_de" not in unsafe_rate, unsafe_rate
+    assert any(
+        conflict["field"] == "formula" and conflict["reason"] == "formula_unverified_or_invalid"
+        for conflict in unsafe_detail["override_conflicts"]
+    )

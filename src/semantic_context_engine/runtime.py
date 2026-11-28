@@ -1,0 +1,617 @@
+"""Read-only runtime catalog view over a published namespace."""
+
+from __future__ import annotations
+
+import time
+import json
+import re
+import threading
+from collections import defaultdict
+from functools import wraps
+from typing import Any
+
+from semantic_context_engine.registry import Registry
+from semantic_context_engine.errors import safe_error_label
+from semantic_context_engine.models import StructuralSnapshot
+
+
+def _synchronized(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+class RuntimeView:
+    """Cached, read-only catalog view. It never creates directories or writes."""
+
+    def __init__(
+        self,
+        storage,
+        namespace: str,
+        ttl_seconds: int = 600,
+        *,
+        scope=None,
+        payload_budget_bytes: int = 65536,
+    ):
+        if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or ttl_seconds < 0:
+            raise ValueError("ttl_seconds must be a non-negative integer")
+        if scope is not None and (
+            not isinstance(scope, (list, tuple, set, frozenset))
+            or any(not isinstance(key, str) for key in scope)
+        ):
+            raise ValueError("scope must be a collection of catalog keys")
+        if (
+            isinstance(payload_budget_bytes, bool)
+            or not isinstance(payload_budget_bytes, int)
+            or payload_budget_bytes < 256
+        ):
+            raise ValueError("payload_budget_bytes must be an integer of at least 256")
+        self._scope: frozenset[str] | None = None if scope is None else frozenset(scope)
+        self._payload_budget_bytes = payload_budget_bytes
+        self._lock = threading.RLock()
+        self._registry = Registry(storage, namespace)
+        self._ttl = ttl_seconds
+        self._loaded_at = 0.0
+        self._snapshot: StructuralSnapshot | None = None
+        self._semantic: dict[str, Any] = {}
+        self._overrides: dict[str, Any] = {"schema_version": 1, "relationships": []}
+        self._stale = False
+        self._catalog_version: str | None = None
+        self._override_revision: str | None = None
+
+    @classmethod
+    def from_storage(cls, storage, namespace: str, ttl_seconds: int = 600, **kwargs):
+        return cls(storage, namespace, ttl_seconds, **kwargs)
+
+    @_synchronized
+    def _refresh(self):
+        now = time.monotonic()
+        try:
+            # Revisions are checked on every call, even inside the TTL, so a
+            # human override cannot remain hidden behind a warm cache.
+            pointer = self._registry.read_active_pointer()
+            if pointer is None:
+                raise FileNotFoundError("No active catalog snapshot")
+            version = pointer["version"]
+            override_revision = self._registry.override_revision()
+            same_bundle = (
+                self._snapshot is not None
+                and self._catalog_version == version
+                and self._override_revision == override_revision
+            )
+            if same_bundle and now - self._loaded_at < self._ttl:
+                self._stale = False
+                return True, None
+            snapshot = self._registry.load_active(pointer=pointer)
+            if snapshot is None:
+                raise FileNotFoundError("No active catalog snapshot")
+            semantic = self._registry.load_semantic(snapshot.version)
+            overrides = self._registry.load_overrides()
+            # Do not cache a mixed generation if publication or human edits
+            # raced the reads. Retry on the next call instead.
+            if (self._registry.read_active_pointer() or {}).get(
+                "version"
+            ) != version or self._registry.override_revision() != override_revision:
+                raise RuntimeError("Catalog changed during refresh")
+            self._snapshot, self._semantic, self._overrides = (
+                snapshot,
+                semantic,
+                overrides,
+            )
+            self._catalog_version, self._override_revision = version, override_revision
+            self._loaded_at = now
+            self._stale = False
+            return True, None
+        except Exception:
+            if self._snapshot is not None:
+                self._stale = True
+                return True, "catalog_storage_unavailable; serving cached snapshot"
+            return False, "catalog_unavailable (storage_unavailable)"
+
+    @_synchronized
+    def index(self):
+        ok, reason = self._refresh()
+        if not ok:
+            return {"disponivel": False, "motivo": reason}
+        snapshot = self._snapshot
+        assert snapshot is not None
+        object_overrides = self._object_overrides()
+        return [
+            {
+                "chave": key,
+                "tabela": obj.fqn,
+                "descricao": object_overrides.get(key, {}).get("description")
+                or self._entity(key).get("description")
+                or obj.description
+                or obj.hint
+                or "",
+            }
+            for key, obj in snapshot.objects.items()
+            if self._scope is None or key in self._scope
+        ]
+
+    @_synchronized
+    def detail(self, objects, columns=None):
+        ok, reason = self._refresh()
+        if not ok:
+            return {"disponivel": False, "motivo": reason}
+        snapshot = self._snapshot
+        assert snapshot is not None
+        if not isinstance(objects, (list, tuple)) or not 1 <= len(objects) <= 3:
+            return {"disponivel": False, "motivo": "Informe de 1 a 3 objetos."}
+        if any(not isinstance(key, str) for key in objects):
+            return {
+                "disponivel": False,
+                "motivo": "As chaves de objeto devem ser texto.",
+            }
+        if len(set(objects)) != len(objects):
+            return {
+                "disponivel": False,
+                "motivo": "Objetos duplicados não são aceitos.",
+            }
+        if self._scope is not None and not set(objects) <= self._scope:
+            return {"disponivel": False, "motivo": "Objeto fora do escopo configurado."}
+        missing = [key for key in objects if key not in snapshot.objects]
+        if missing:
+            return {
+                "disponivel": False,
+                "motivo": "Objeto ausente no catálogo: " + ", ".join(missing),
+            }
+        if columns is not None and (
+            not isinstance(columns, (list, tuple)) or any(not isinstance(c, str) for c in columns)
+        ):
+            return {
+                "disponivel": False,
+                "motivo": "colunas deve ser uma lista de nomes.",
+            }
+
+        conflicts = []
+        details = []
+        for key in objects:
+            obj = snapshot.objects[key]
+            entity = self._entity(key)
+            override = self._object_overrides().get(key, {})
+            fields = dict(entity)
+            # Human edits replace inferred values only after their references
+            # are checked against the active structural snapshot.
+            for field in ("description", "grain", "time_column", "limitations"):
+                if field not in override:
+                    continue
+                refs = (
+                    override[field]
+                    if field == "grain"
+                    else ([override[field]] if field == "time_column" else [])
+                )
+                bad = [ref for ref in refs if ref not in obj.columns]
+                if bad:
+                    conflicts.append(
+                        {
+                            "override_id": key,
+                            "field": field,
+                            "reason": "column_reference_missing",
+                        }
+                    )
+                else:
+                    fields[field] = override[field]
+            semantic_columns = {
+                item.get("name"): dict(item)
+                for item in entity.get("columns", [])
+                if isinstance(item, dict) and isinstance(item.get("name"), str)
+            }
+            for unknown_column in set(override.get("columns", {})) - set(obj.columns):
+                conflicts.append(
+                    {
+                        "override_id": key,
+                        "column": unknown_column,
+                        "field": "column_override",
+                        "reason": "column_reference_missing",
+                    }
+                )
+            requested = set(columns or [])
+            families = {
+                family: list(names)
+                for family, names in fields.get("families", {}).items()
+                if isinstance(family, str) and isinstance(names, list)
+            }
+            out = {
+                "chave": key,
+                "tabela": obj.fqn,
+                "grao": fields.get("grain", []),
+                "coluna_tempo": fields.get("time_column"),
+                "limitacoes": fields.get("limitations", []),
+                "colunas_por_familia": families,
+            }
+            columns_out = []
+            for name, meta in obj.columns.items():
+                sm = semantic_columns.get(name, {})
+                co = override.get("columns", {}).get(name, {})
+                old_family = sm.get("family")
+                new_family = co.get("family", old_family)
+                if old_family and old_family != new_family and old_family in families:
+                    families[old_family] = [col for col in families[old_family] if col != name]
+                if new_family:
+                    families.setdefault(new_family, [])
+                    if name not in families[new_family]:
+                        families[new_family].append(name)
+                merged = {
+                    "coluna": name,
+                    "tipo": meta.data_type,
+                    "papel": co.get("role", sm.get("role")),
+                    "familia": co.get("family", sm.get("family")),
+                }
+                formula = co.get("formula", {})
+                refs = formula.get(
+                    "recompute_from",
+                    co.get("recompute_from", sm.get("recompute_from", [])),
+                )
+                expression = formula.get("expression")
+                aggregation = formula.get("aggregation")
+                if refs or expression:
+                    valid_refs = (
+                        isinstance(refs, list)
+                        and bool(refs)
+                        and all(
+                            isinstance(ref, str)
+                            and ref in obj.columns
+                            and ref != name
+                            and any(
+                                kind in obj.columns[ref].data_type.upper()
+                                for kind in (
+                                    "INT",
+                                    "DECIMAL",
+                                    "NUMERIC",
+                                    "NUMBER",
+                                    "FLOAT",
+                                    "DOUBLE",
+                                    "REAL",
+                                )
+                            )
+                            and override.get("columns", {})
+                            .get(ref, {})
+                            .get("role", semantic_columns.get(ref, {}).get("role"))
+                            == "additive_measure"
+                            for ref in refs
+                        )
+                    )
+                    valid_aggregation = aggregation in {
+                        None,
+                        "additive",
+                        "ratio_of_sums",
+                        "non_additive",
+                    }
+                    if aggregation == "ratio_of_sums":
+                        match = re.fullmatch(
+                            r"\s*SUM\s*\(\s*([A-Za-z_][\w$]*)\s*\)\s*/\s*SUM\s*\(\s*([A-Za-z_][\w$]*)\s*\)\s*",
+                            expression or "",
+                            re.I,
+                        )
+                        valid_aggregation = (
+                            valid_aggregation
+                            and len(refs) == 2
+                            and match is not None
+                            and {match.group(1), match.group(2)} == set(refs)
+                        )
+                    elif aggregation == "additive" and expression:
+                        match = re.fullmatch(
+                            r"\s*SUM\s*\(\s*([A-Za-z_][\w$]*)\s*\)\s*", expression, re.I
+                        )
+                        valid_aggregation = (
+                            valid_aggregation
+                            and len(refs) == 1
+                            and match is not None
+                            and match.group(1) == refs[0]
+                        )
+                    elif expression and aggregation not in {
+                        "ratio_of_sums",
+                        "additive",
+                    }:
+                        valid_aggregation = False
+                    if valid_refs and valid_aggregation:
+                        merged["recalcular_de"] = list(refs)
+                        if expression:
+                            merged["formula"] = expression
+                        if aggregation:
+                            merged["agregacao"] = aggregation
+                        merged["formula_status"] = "schema_valid_unverified"
+                    else:
+                        conflicts.append(
+                            {
+                                "override_id": key,
+                                "column": name,
+                                "field": "formula",
+                                "reason": "formula_unverified_or_invalid",
+                            }
+                        )
+                        # Do not serve an unsafe formula inherited from either layer.
+                if columns is not None and name in requested:
+                    merged["descricao"] = co.get(
+                        "description", sm.get("description", meta.comment or "")
+                    )
+                columns_out.append(merged)
+            if columns is not None:
+                unknown = requested - set(obj.columns)
+                for name in sorted(unknown):
+                    conflicts.append(
+                        {
+                            "override_id": key,
+                            "column": name,
+                            "field": "requested_column",
+                            "reason": "column_reference_missing",
+                        }
+                    )
+                out["colunas"] = [c for c in columns_out if c["coluna"] in requested]
+            else:
+                out["colunas"] = [
+                    {k: v for k, v in c.items() if k != "descricao"} for c in columns_out
+                ]
+            out["taxas_nunca_somar"] = [
+                {
+                    k: c[k]
+                    for k in (
+                        "coluna",
+                        "recalcular_de",
+                        "formula",
+                        "agregacao",
+                        "formula_status",
+                    )
+                    if k in c
+                }
+                for c in columns_out
+                if c.get("papel") == "non_additive_measure" and c.get("recalcular_de")
+            ]
+            out["hierarquias"] = fields.get("hierarchies", [])
+            details.append(out)
+
+        relations, relation_conflicts = self._relations(set(objects))
+        conflicts.extend(relation_conflicts)
+        within, outside = [], []
+        for rel in relations:
+            pair = {rel.get("source"), rel.get("target")}
+            full = pair <= set(objects)
+            if full:
+                within.append(self._full_relation(rel))
+            elif pair & set(objects):
+                outside.append(self._short_relation(rel, set(objects)))
+        outside = self._best_two_per_pair(outside)
+        result = {
+            "disponivel": True,
+            "objetos": details,
+            "cruzamentos_entre_eles": within,
+            "cruzamentos_com_outros": outside,
+            "override_conflicts": conflicts,
+            "catalog_version": self._catalog_version,
+            "override_revision": self._override_revision,
+        }
+        if self._stale:
+            result["estado"] = "stale"
+        return result
+
+    def as_tool(self, objects=None, columns=None):
+        """Return the single agent-tool callable (index or 1–3 object detail)."""
+
+        def invoke(objects=None, columns=None):
+            with self._lock:
+                try:
+                    if objects is None:
+                        data = self.index()
+                    else:
+                        data = self.detail(objects, columns)
+                    available = data.get("disponivel", True) if isinstance(data, dict) else True
+                    status = (
+                        "unavailable"
+                        if not available
+                        else data.get("estado", "fresh")
+                        if isinstance(data, dict)
+                        else "stale"
+                        if self._stale
+                        else "fresh"
+                    )
+                    result = {
+                        "status": status,
+                        "catalog_version": self._catalog_version,
+                        "override_revision": self._override_revision,
+                        "data": data,
+                    }
+                    encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode(
+                        "utf-8"
+                    )
+                    if len(encoded) > self._payload_budget_bytes:
+                        return {
+                            "status": "unavailable",
+                            "catalog_version": self._catalog_version,
+                            "override_revision": self._override_revision,
+                            "data": {
+                                "disponivel": False,
+                                "motivo": "payload_budget_exceeded",
+                                "payload_bytes": len(encoded),
+                                "payload_budget_bytes": self._payload_budget_bytes,
+                            },
+                        }
+                    return result
+                except Exception as exc:
+                    return {
+                        "status": "unavailable",
+                        "catalog_version": self._catalog_version,
+                        "override_revision": self._override_revision,
+                        "data": {
+                            "disponivel": False,
+                            "motivo": f"Catalog view unavailable ({safe_error_label(exc)})",
+                        },
+                    }
+
+        # Old positional execution is intentionally removed in this alpha.
+        if objects is not None or columns is not None:
+            raise TypeError(
+                "as_tool() is a callable factory; call the returned tool with arguments"
+            )
+        return invoke
+
+    def _entity(self, key):
+        entities = self._semantic.get("entities", {})
+        item = entities.get(key, {}) if isinstance(entities, dict) else {}
+        return item if isinstance(item, dict) else {}
+
+    def _object_overrides(self):
+        # `objects` is the implemented storage key; `entities` is the v0.2
+        # wording. Support both without changing the stored human artifact.
+        return {
+            **self._overrides.get("objects", {}),
+            **self._overrides.get("entities", {}),
+        }
+
+    def _relations(self, requested):
+        snapshot = self._snapshot
+        assert snapshot is not None
+        generated = self._semantic.get("relationships", [])
+        generated = generated if isinstance(generated, list) else []
+        valid_generated = []
+        for record in generated:
+            if not isinstance(record, dict):
+                continue
+            row = dict(record)
+            if row.get("verdict") not in {
+                "accepted",
+                "warning_many_to_many",
+                "warning_one_to_many",
+                "warning_row_multiplication",
+            }:
+                row["served"] = False
+            valid_generated.append(row)
+        human = self._overrides.get("relationships", [])
+        human_by_pair = defaultdict(list)
+        conflicts = []
+        for rel in human:
+            src, dst = rel.get("source"), rel.get("target")
+            bad = src not in snapshot.objects or dst not in snapshot.objects
+            if bad:
+                conflicts.append(
+                    {"override_id": rel.get("id"), "reason": "object_reference_missing"}
+                )
+            else:
+                bad = any(
+                    c not in snapshot.objects[src].columns for c in rel.get("source_columns", [])
+                ) or any(
+                    c not in snapshot.objects[dst].columns for c in rel.get("target_columns", [])
+                )
+            if bad:
+                conflicts.append(
+                    {"override_id": rel.get("id"), "reason": "column_reference_missing"}
+                )
+                if rel.get("type") != "forbidden":
+                    continue
+            token = frozenset((src, dst))
+            human_by_pair[token].append((rel, bad))
+        result = []
+        forbidden_pairs = {
+            pair
+            for pair, items in human_by_pair.items()
+            if any(item.get("type") == "forbidden" for item, _ in items)
+        }
+        # Any human declaration owns the pair. Generated records are retained
+        # only as validation evidence for an exact key mapping below.
+        for rel in valid_generated:
+            token = frozenset((rel.get("source"), rel.get("target")))
+            if token not in human_by_pair:
+                result.append(rel)
+        for token, items in human_by_pair.items():
+            for override, bad in items:
+                src, dst = override.get("source"), override.get("target")
+                row = {
+                    "id": override.get("id"),
+                    "type": override.get("type"),
+                    "source": src,
+                    "target": dst,
+                    "source_keys": override.get("source_columns", []),
+                    "target_keys": override.get("target_columns", []),
+                    "origin": "override",
+                    "metrics": {},
+                    "caution": override.get("reason"),
+                    "served": False,
+                    "verdict": "not_checked",
+                }
+                if override.get("type") == "forbidden":
+                    row["verdict"] = "forbidden"
+                elif bad:
+                    row["verdict"] = "conflicted"
+                    row["caution"] = (
+                        "Human relationship references changed schema; review required."
+                    )
+                elif token in forbidden_pairs:
+                    row["caution"] = (
+                        (row["caution"] + "; ") if row["caution"] else ""
+                    ) + "suppressed by a forbidden human relationship for this object pair"
+                result.append(row)
+        return result, conflicts
+
+    @staticmethod
+    def _full_relation(rel):
+        metrics = rel.get("metrics") if isinstance(rel.get("metrics"), dict) else {}
+        return {
+            "id": rel.get("id"),
+            "tipo": rel.get("type"),
+            "origem": rel.get("source"),
+            "destino": rel.get("target"),
+            "chaves_origem": rel.get("source_keys", []),
+            "chaves_destino": rel.get("target_keys", []),
+            "condicoes": rel.get("conditions", []),
+            "veredito": rel.get("verdict"),
+            "match": metrics.get("source_match_rate"),
+            "match_destino": metrics.get("target_match_rate"),
+            "chaves_distintas_origem": metrics.get("source_distinct_keys"),
+            "chaves_distintas_destino": metrics.get("target_distinct_keys"),
+            "chaves_correspondentes": metrics.get("matched_keys"),
+            "linhas_nulas_origem": metrics.get("source_null_key_rows"),
+            "linhas_nulas_destino": metrics.get("target_null_key_rows"),
+            "cardinalidade": metrics.get("cardinality"),
+            "fanout": metrics.get("fanout"),
+            "fanout_origem": metrics.get("source_fanout"),
+            "fanout_destino": metrics.get("target_fanout"),
+            "origem_preservada": metrics.get("source_side_preserved"),
+            "destino_preservado": metrics.get("target_side_preserved"),
+            "agregar_antes": rel.get("aggregate_first"),
+            "cuidado": rel.get("caution"),
+            "serve_para": rel.get("answers", []),
+            "servida": rel.get("served", False),
+        }
+
+    @staticmethod
+    def _short_relation(rel, requested):
+        metrics = rel.get("metrics") if isinstance(rel.get("metrics"), dict) else {}
+        counterpart = rel.get("target") if rel.get("source") in requested else rel.get("source")
+        return {
+            "com": counterpart,
+            "tipo": rel.get("type"),
+            "chaves": [rel.get("source_keys", []), rel.get("target_keys", [])],
+            "cardinalidade": metrics.get("cardinality"),
+            "so_quando": rel.get("conditions", []),
+            "veredito": rel.get("verdict"),
+            "match": metrics.get("source_match_rate"),
+            "match_destino": metrics.get("target_match_rate"),
+            "fanout": metrics.get("fanout"),
+            "fanout_origem": metrics.get("source_fanout"),
+            "fanout_destino": metrics.get("target_fanout"),
+            "origem_preservada": metrics.get("source_side_preserved"),
+            "destino_preservado": metrics.get("target_side_preserved"),
+            "servida": rel.get("served", False),
+            "_par": tuple(sorted((str(rel.get("source")), str(rel.get("target"))))),
+        }
+
+    @staticmethod
+    def _best_two_per_pair(relations):
+        groups: defaultdict[Any, list[dict[str, Any]]] = defaultdict(list)
+        for rel in relations:
+            groups[rel.get("_par")].append(rel)
+        result: list[dict[str, Any]] = []
+        for items in groups.values():
+            items.sort(
+                key=lambda r: (
+                    r.get("veredito") != "accepted",
+                    r.get("fanout") if isinstance(r.get("fanout"), (int, float)) else float("inf"),
+                    r.get("tipo") == "lineage",
+                )
+            )
+            result.extend({k: v for k, v in item.items() if k != "_par"} for item in items[:2])
+        return result

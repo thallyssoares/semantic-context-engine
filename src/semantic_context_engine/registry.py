@@ -1,108 +1,33 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import tempfile
-import threading
+import hashlib
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional
 
-from semantic_layer.diff import diff_structural
-from semantic_layer.models import (
+from semantic_context_engine.diff import diff_structural
+from semantic_context_engine.models import (
+    ColumnMeta,
     ObjectSnapshot,
-    Overrides,
-    RelationshipOverride,
     StructuralSnapshot,
+    VariantKey,
 )
+from semantic_context_engine.storage import StorageProtocol
+from semantic_context_engine.artifacts import validate_structural_artifact
+from semantic_context_engine.errors import (
+    PublicationConflictError,
+    ValidationError as DomainValidationError,
+    SnapshotValidationError,
+    StorageError,
+)
+from semantic_context_engine.domain_contracts import (
+    OverrideDocumentContract,
+    SemanticArtifactContract,
+)
+from pydantic import ValidationError as PydanticValidationError
 
 _UNSPECIFIED_POINTER = object()
-
-
-class StorageProtocol:
-    """Protocolo mínimo de storage para o registry.
-
-    Implementação concreta: LocalStorage (filesystem).
-    Apenas leitura no runtime; escrita somente na publicação.
-    """
-
-    def __init__(self, base_dir: str = "~/.semantic_layer"):
-        import os
-        self.base_dir = os.path.expanduser(base_dir)
-
-    def _path(self, filename: str) -> str:
-        path = os.path.abspath(os.path.join(self.base_dir, filename))
-        if os.path.commonpath((os.path.abspath(self.base_dir), path)) != os.path.abspath(self.base_dir):
-            raise ValueError("Storage key escapes base directory")
-        return path
-
-    def read_json(self, filename: str) -> dict:
-        path = self._path(filename)
-        if not os.path.exists(path):
-            return {}
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            raise ValueError(f"Corrupt JSON mapping: {filename}")
-        return data
-
-    def write_json(self, filename: str, data: dict) -> None:
-        path = self._path(filename)
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-
-    def write_json_exclusive(self, filename: str, data: dict) -> None:
-        path = self._path(filename)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".snapshot-", dir=os.path.dirname(path))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
-            # Hard-link creation is atomic and fails if destination exists.
-            os.link(tmp, path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-
-    def compare_and_swap_json(self, filename: str, expected: Optional[dict], value: dict) -> bool:
-        """Atomically replace JSON iff current bytes still represent expected."""
-        path = self._path(filename)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        lock_path = path + ".lock"
-        with open(lock_path, "a+b") as lock:
-            try:
-                import fcntl
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            except ImportError:
-                raise RuntimeError("Local CAS requires POSIX file locking")
-            current = None
-            if os.path.exists(path):
-                with open(path, encoding="utf-8") as stream:
-                    current = json.load(stream)
-            if current != expected:
-                return False
-            fd, tmp = tempfile.mkstemp(prefix=".active-", dir=os.path.dirname(path))
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                    json.dump(value, stream, indent=2, ensure_ascii=False)
-                    stream.flush(); os.fsync(stream.fileno())
-                os.replace(tmp, path)
-            finally:
-                if os.path.exists(tmp): os.unlink(tmp)
-            return True
-
-
-class LocalStorage(StorageProtocol):
-    """Armazenamento em filesystem local.
-
-    Extende StorageProtocol com persistência em disco.
-    """
-
-    pass  # Inherits all methods from StorageProtocol
 
 
 class Registry:
@@ -119,28 +44,70 @@ class Registry:
         self.namespace = namespace
         if not re.fullmatch(r"[A-Za-z0-9_-]+", namespace):
             raise ValueError("Invalid namespace")
-        self._root = os.path.join(storage.base_dir, namespace)
+        self._prefix = namespace
+
+    def _key(self, *parts: str) -> str:
+        return "/".join((self._prefix, *parts))
+
+    @staticmethod
+    def _storage_call(operation, *args):
+        try:
+            return operation(*args)
+        except json.JSONDecodeError as exc:
+            raise SnapshotValidationError("Persisted catalog JSON is invalid") from exc
+        except (FileNotFoundError, FileExistsError):
+            raise
+        except Exception as exc:
+            raise StorageError("Catalog storage operation failed") from exc
 
     @property
     def active_path(self) -> str:
-        return os.path.join(self._root, "active.json")
+        return self._key("active.json")
 
     @property
     def snapshots_dir(self) -> str:
-        return os.path.join(self._root, "snapshots")
+        return self._key("snapshots")
 
     @property
     def overrides_path(self) -> str:
-        return os.path.join(self._root, "overrides", "overrides.yaml")
+        return self._key("overrides", "overrides.yaml")
 
-    def load_active(self) -> Optional[StructuralSnapshot]:
-        """Carrega o snapshot ativo (ponteiro)."""
-        active_rel = os.path.join(self.namespace, "active.json")
-        active_file = os.path.join(self.storage.base_dir, active_rel)
-        if not os.path.exists(active_file):
+    def read_active_pointer(self) -> Optional[dict]:
+        """Return the exact active token; absence is represented by ``None``."""
+        rel = self._key("active.json")
+        if not self._storage_call(self.storage.exists, rel):
             return None
-        data = self.storage.read_json(active_rel)
-        if not isinstance(data.get("version"), str) or not re.fullmatch(r"[A-Za-z0-9T._-]+Z?", data["version"]):
+        data = self._storage_call(self.storage.read_json, rel)
+        if not isinstance(data.get("version"), str) or not re.fullmatch(
+            r"[A-Za-z0-9T._-]+Z?", data["version"]
+        ):
+            raise ValueError("Corrupt active pointer: invalid version")
+        return data
+
+    def override_revision(self) -> str:
+        """Stable revision token for the current validated human overrides."""
+        data = self.load_overrides()
+        encoded = json.dumps(
+            data, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _override_publish_lock(self):
+        """Serialize local override replacement against a publication check/CAS."""
+        return self.storage.locked(self._key("overrides", "revision"))
+
+    def load_active(self, pointer=_UNSPECIFIED_POINTER) -> Optional[StructuralSnapshot]:
+        """Carrega o snapshot ativo (ponteiro)."""
+        if pointer is _UNSPECIFIED_POINTER:
+            pointer = self.read_active_pointer()
+        if pointer is None:
+            return None
+        if not isinstance(pointer, dict):
+            raise ValueError("Invalid active pointer token")
+        data = pointer
+        if not isinstance(data.get("version"), str) or not re.fullmatch(
+            r"[A-Za-z0-9T._-]+Z?", data["version"]
+        ):
             raise ValueError("Corrupt active pointer: invalid version")
         version = data["version"]
         snapshot = self.load_snapshot(version)
@@ -152,22 +119,26 @@ class Registry:
         """Carrega um snapshot específico por versão (imutável)."""
         if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9T._-]+Z?", version):
             raise ValueError("Invalid snapshot version")
-        snap_path = os.path.join(self.snapshots_dir, version, "structural.json")
-        data = self.storage.read_json(snap_path)
-        if not os.path.exists(os.path.join(self.storage.base_dir, snap_path)):
+        snap_path = self._key("snapshots", version, "structural.json")
+        if not self._storage_call(self.storage.exists, snap_path):
             return None
-        if not isinstance(data.get("version"), str) or data["version"] != version or not isinstance(data.get("objects"), dict):
+        data = validate_structural_artifact(
+            self._storage_call(self.storage.read_json, snap_path)
+        ).model_dump(mode="python")
+        if (
+            not isinstance(data.get("version"), str)
+            or data["version"] != version
+            or not isinstance(data.get("objects"), dict)
+        ):
             raise ValueError(f"Corrupt snapshot {version!r}")
 
         # Reconstruir objects
         objects: Dict[str, ObjectSnapshot] = {}
         for key, obj_data in data.get("objects", {}).items():
             # Reconstruir ColumnMeta
-            columns: Dict[str, ObjectSnapshot.columns.__class__] = {}
+            columns: Dict[str, ColumnMeta] = {}
             for col_name, col_data in obj_data.get("columns", {}).items():
-                from semantic_layer.models import ColumnMeta as _CM
-
-                columns[col_name] = _CM(
+                columns[col_name] = ColumnMeta(
                     name=col_data.get("name", col_name),
                     data_type=col_data.get("data_type", "VARCHAR"),
                     nullable=col_data.get("nullable", True),
@@ -186,7 +157,7 @@ class Registry:
                 ddl_raw=obj_data.get("ddl_raw", ""),
                 ddl_error=obj_data.get("ddl_error"),
                 dependencies=obj_data.get("dependencies", set()),
-                variant_keys=obj_data.get("variant_keys", []),
+                variant_keys=[VariantKey(**item) for item in obj_data.get("variant_keys", [])],
                 declared_constraints=obj_data.get("declared_constraints", []),
                 fingerprint=obj_data["fingerprint"],
                 discovered_at=obj_data.get("discovered_at", ""),
@@ -208,16 +179,25 @@ class Registry:
             version = active.version
         if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9T._-]+Z?", version):
             raise ValueError("Invalid snapshot version")
-        rel = os.path.join(self.namespace, "snapshots", version, "semantic.json")
-        path = os.path.join(self.storage.base_dir, rel)
-        if not os.path.exists(path):
+        rel = self._key("snapshots", version, "semantic.json")
+        if not self._storage_call(self.storage.exists, rel):
             return {}
-        data = self.storage.read_json(rel)
-        if data.get("schema_version") != 1 or not isinstance(data.get("entities"), dict):
-            raise ValueError(f"Corrupt semantic snapshot {version!r}")
-        return data
+        data = self._storage_call(self.storage.read_json, rel)
+        try:
+            return SemanticArtifactContract.model_validate(data).model_dump(
+                mode="python", exclude_unset=True
+            )
+        except PydanticValidationError as exc:
+            raise SnapshotValidationError(f"Corrupt semantic snapshot {version!r}") from exc
 
-    def save_active(self, snapshot: StructuralSnapshot, published: bool = False, expected_pointer=_UNSPECIFIED_POINTER, semantic_data: Optional[dict] = None) -> None:
+    def save_active(
+        self,
+        snapshot: StructuralSnapshot,
+        published: bool = False,
+        expected_pointer=_UNSPECIFIED_POINTER,
+        semantic_data: Optional[dict] = None,
+        report_data: Optional[dict] = None,
+    ) -> None:
         """Salva o snapshot como ativo (ponteiro).
 
         Ordens seguras: snapshot persistido primeiro; ativo só atualizado se persistir.
@@ -226,15 +206,22 @@ class Registry:
         Uses getattr for optional attributes to support duck-typed snapshots.
         """
         import datetime as _dt
-        import json as _json
 
-        published_at_value = getattr(snapshot, "published_at", None) or _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        version = getattr(snapshot, "version", "") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        published_at_value = getattr(snapshot, "published_at", None) or _dt.datetime.now(
+            _dt.timezone.utc
+        ).strftime("%Y%m%dT%H%M%S%fZ")
+        version = getattr(snapshot, "version", "") or datetime.now(timezone.utc).strftime(
+            "%Y%m%dT%H%M%S%fZ"
+        )
+        if published and semantic_data is not None:
+            try:
+                SemanticArtifactContract.model_validate(semantic_data)
+            except PydanticValidationError as exc:
+                raise SnapshotValidationError("Invalid semantic snapshot payload") from exc
 
         # 1. Persistir snapshot imutável primeiro (se published=True)
         if published:
-            snap_dir = os.path.join(self.snapshots_dir, version)
-            snap_path = os.path.join(snap_dir, "structural.json")
+            snap_path = self._key("snapshots", version, "structural.json")
 
             # Recusa sobrescrever versão já existente (protege imutabilidade)
             if not re.fullmatch(r"[A-Za-z0-9T._-]+Z?", version):
@@ -253,12 +240,14 @@ class Registry:
                     }
                 vk_list = []
                 for vk in obj.variant_keys:
-                    vk_list.append({
-                        "column": vk.column,
-                        "discriminator": vk.discriminator,
-                        "key": vk.key,
-                        "value_type": vk.value_type,
-                    })
+                    vk_list.append(
+                        {
+                            "column": vk.column,
+                            "discriminator": vk.discriminator,
+                            "key": vk.key,
+                            "value_type": vk.value_type,
+                        }
+                    )
                 objects_serialized[key] = {
                     "key": obj.key,
                     "fqn": getattr(obj, "fqn", ""),
@@ -267,7 +256,12 @@ class Registry:
                     "hint": getattr(obj, "hint", ""),
                     "table_comment": getattr(obj, "table_comment", ""),
                     "columns": {
-                        c_name: {"name": c_name, "data_type": getattr(col, "data_type", "VARCHAR"), "nullable": getattr(col, "nullable", True), "comment": getattr(col, "comment", None)}
+                        c_name: {
+                            "name": c_name,
+                            "data_type": getattr(col, "data_type", "VARCHAR"),
+                            "nullable": getattr(col, "nullable", True),
+                            "comment": getattr(col, "comment", None),
+                        }
                         for c_name, col in obj.columns.items()
                     },
                     "ddl_canonical": getattr(obj, "ddl_canonical", ""),
@@ -281,6 +275,7 @@ class Registry:
                 }
 
             structural_data = {
+                "schema_version": 1,
                 "version": version,
                 "published_at": published_at_value,
                 "objects": objects_serialized,
@@ -289,47 +284,64 @@ class Registry:
 
             # Escreve structural.json uma única vez (even if zero objects -> {})
             try:
-                if hasattr(self.storage, "write_json_exclusive"):
-                    self.storage.write_json_exclusive(snap_path, structural_data)
-                else:
-                    self.storage.write_json(snap_path, structural_data)
+                self.storage.write_json_exclusive(snap_path, structural_data)
             except Exception:
                 # Falha ao salvar snapshot -> não atualiza ponteiro ativo
                 raise
 
             if semantic_data is not None:
-                if semantic_data.get("schema_version") != 1 or not isinstance(semantic_data.get("entities"), dict):
-                    raise ValueError("Invalid semantic snapshot payload")
-                semantic_path = os.path.join(self.snapshots_dir, version, "semantic.json")
+                semantic_path = self._key("snapshots", version, "semantic.json")
                 self.storage.write_json_exclusive(semantic_path, semantic_data)
+
+            # The immutable artifact is deliberately marked prepared: only the
+            # active pointer CAS can truthfully mark publication complete.
+            report = dict(report_data or {})
+            report.update(
+                {
+                    "status": "candidate_ready",
+                    "publication_state": "prepared",
+                    "candidate": version,
+                    "semantic_present": semantic_data is not None,
+                }
+            )
+            report_path = self._key("snapshots", version, "report.json")
+            self.storage.write_json_exclusive(report_path, report)
 
         # 2. Salvar active.json (ponteiro) APENAS se snapshot persistiu
         # Usa storage.write_json para consistência com load_active e atomicidade
-        active_rel_path = os.path.join(self.namespace, "active.json")
-        active_file = os.path.join(self.storage.base_dir, active_rel_path)
+        active_rel_path = self._key("active.json")
         expected = expected_pointer
         if expected is _UNSPECIFIED_POINTER:
-            expected = None
-            if os.path.exists(active_file):
-                with open(active_file, encoding="utf-8") as stream:
-                    expected = json.load(stream)
+            expected = self.read_active_pointer()
         new_pointer = {"version": version, "published_at": published_at_value}
-        if hasattr(self.storage, "compare_and_swap_json"):
-            swapped = self.storage.compare_and_swap_json(active_rel_path, expected, new_pointer)
-        else:
-            swapped = False
+        swapped = self.storage.compare_and_swap_json(active_rel_path, expected, new_pointer)
         if not swapped:
-            raise RuntimeError("Active pointer changed concurrently; publish aborted")
+            raise PublicationConflictError("Active pointer changed concurrently; publish aborted")
 
     def activate_version(self, version: str) -> StructuralSnapshot:
         """Rota/roll-forward do ponteiro para uma versão existente."""
+        baseline_pointer = self.read_active_pointer()
         snapshot = self.load_snapshot(version)
         if snapshot is None:
             raise ValueError(f"Version {version} not found")
-        self.save_active(snapshot, published=False)
+        report_path = self._key("snapshots", version, "report.json")
+        if not self._storage_call(self.storage.exists, report_path):
+            raise ValueError(f"Version {version} is incomplete: report artifact is missing")
+        report = self._storage_call(self.storage.read_json, report_path)
+        if report.get("candidate") != version or report.get("publication_state") != "prepared":
+            raise ValueError(f"Version {version} is incomplete: report artifact is invalid")
+        if report.get("semantic_present") and self.load_semantic(version) == {}:
+            raise ValueError(f"Version {version} is incomplete: semantic artifact is missing")
+        self.save_active(snapshot, published=False, expected_pointer=baseline_pointer)
         return snapshot
 
-    def publish(self, structural_snapshot: StructuralSnapshot, semantic_data: Optional[dict] = None) -> Dict:
+    def publish(
+        self,
+        structural_snapshot: StructuralSnapshot,
+        semantic_data: Optional[dict] = None,
+        expected_pointer=_UNSPECIFIED_POINTER,
+        expected_override_revision: Optional[str] = None,
+    ) -> Dict:
         """Publica um snapshot novo.
 
         Fluxo:
@@ -339,13 +351,12 @@ class Registry:
         4. Retornar relatório do sync
         """
         # Verificar se a versão já está ativa
-        active_rel = os.path.join(self.namespace, "active.json")
-        active_file = os.path.join(self.storage.base_dir, active_rel)
-        baseline_pointer = None
-        if os.path.exists(active_file):
-            with open(active_file, encoding="utf-8") as stream:
-                baseline_pointer = json.load(stream)
-        current_active = self.load_active()
+        baseline_pointer = (
+            self.read_active_pointer()
+            if expected_pointer is _UNSPECIFIED_POINTER
+            else expected_pointer
+        )
+        current_active = self.load_active(pointer=baseline_pointer)
         if current_active and current_active.version == structural_snapshot.version:
             # Já está ativa; não sobrescrever
             return {
@@ -399,14 +410,29 @@ class Registry:
 
         # Se status for publishable, salvar
         if diff["status"] == "published":
-            self.save_active(structural_snapshot, published=True, expected_pointer=baseline_pointer,
-                             semantic_data=semantic_data)
+            # Acquire after compilation/diff (which callers may synchronize in
+            # tests or run for a long time), then hold through pointer CAS.
+            # save_overrides uses the same lock, preventing an edit between
+            # revision validation and activation.
+            with self._override_publish_lock():
+                if (
+                    expected_override_revision is not None
+                    and self.override_revision() != expected_override_revision
+                ):
+                    raise PublicationConflictError(
+                        "Overrides changed during compilation; publish aborted"
+                    )
+                self.save_active(
+                    structural_snapshot,
+                    published=True,
+                    expected_pointer=baseline_pointer,
+                    semantic_data=semantic_data,
+                    report_data=report,
+                )
 
         return report
 
-    def _check_override_conflicts(
-        self, structural_snapshot
-    ) -> list:
+    def _check_override_conflicts(self, structural_snapshot) -> list:
         """Verifica se algum override humano tem conflito com o novo snapshot."""
         conflicts: List[dict] = []
         overrides_data = self.load_overrides()
@@ -417,78 +443,114 @@ class Registry:
         for object_key, override in object_overrides.items():
             obj = structural_snapshot.objects.get(object_key)
             if obj is None:
-                conflicts.append({"override_id": object_key,
-                                  "problem": f"object '{object_key}' not found in snapshot"})
+                conflicts.append(
+                    {
+                        "override_id": object_key,
+                        "problem": f"object '{object_key}' not found in snapshot",
+                    }
+                )
                 continue
             columns = getattr(obj, "columns", {})
             for field, column in (("time_column", override.get("time_column")),):
                 if column and column not in columns:
-                    conflicts.append({"override_id": object_key,
-                                      "problem": f"{field} '{column}' not found in {object_key}"})
+                    conflicts.append(
+                        {
+                            "override_id": object_key,
+                            "problem": f"{field} '{column}' not found in {object_key}",
+                        }
+                    )
             for column in override.get("grain", []):
                 if column not in columns:
-                    conflicts.append({"override_id": object_key,
-                                      "problem": f"grain column '{column}' not found in {object_key}"})
+                    conflicts.append(
+                        {
+                            "override_id": object_key,
+                            "problem": f"grain column '{column}' not found in {object_key}",
+                        }
+                    )
             for column, column_override in override.get("columns", {}).items():
                 if column not in columns:
-                    conflicts.append({"override_id": object_key,
-                                      "problem": f"column override '{column}' not found in {object_key}"})
+                    conflicts.append(
+                        {
+                            "override_id": object_key,
+                            "problem": f"column override '{column}' not found in {object_key}",
+                        }
+                    )
                     continue
                 formula = column_override.get("formula", {})
                 for ref in formula.get("recompute_from", []):
                     if ref not in columns:
-                        conflicts.append({"override_id": object_key,
-                                          "problem": f"formula column '{ref}' not found in {object_key}"})
+                        conflicts.append(
+                            {
+                                "override_id": object_key,
+                                "problem": f"formula column '{ref}' not found in {object_key}",
+                            }
+                        )
         for rel in relationships:
             source_key = rel.get("source", "")
             target_key = rel.get("target", "")
 
-            source_exists = source_key in structural_snapshot.objects if structural_snapshot.objects else False
-            target_exists = target_key in structural_snapshot.objects if structural_snapshot.objects else False
+            source_exists = (
+                source_key in structural_snapshot.objects if structural_snapshot.objects else False
+            )
+            target_exists = (
+                target_key in structural_snapshot.objects if structural_snapshot.objects else False
+            )
 
             if source_exists:
                 source_obj = structural_snapshot.objects.get(source_key)
-                if hasattr(source_obj, 'columns'):
+                if hasattr(source_obj, "columns"):
                     for col in rel.get("source_columns", []):
                         if col not in source_obj.columns:
-                            conflicts.append({
-                                "override_id": rel.get("id", ""),
-                                "problem": f"override '{rel.get('id', '')}': source column '{col}' not found in {source_key}",
-                            })
+                            conflicts.append(
+                                {
+                                    "override_id": rel.get("id", ""),
+                                    "problem": f"override '{rel.get('id', '')}': source column '{col}' not found in {source_key}",
+                                }
+                            )
             if target_exists:
                 target_obj = structural_snapshot.objects[target_key]
                 for col in rel.get("target_columns", []):
                     if col not in target_obj.columns:
-                        conflicts.append({"override_id": rel.get("id", ""),
-                                          "problem": f"target column '{col}' not found in {target_key}"})
+                        conflicts.append(
+                            {
+                                "override_id": rel.get("id", ""),
+                                "problem": f"target column '{col}' not found in {target_key}",
+                            }
+                        )
             if not target_exists:
-                conflicts.append({
-                    "override_id": rel.get("id", ""),
-                    "problem": f"target key '{target_key}' not found in snapshot",
-                })
+                conflicts.append(
+                    {
+                        "override_id": rel.get("id", ""),
+                        "problem": f"target key '{target_key}' not found in snapshot",
+                    }
+                )
             if not source_exists:
-                conflicts.append({
-                    "override_id": rel.get("id", ""),
-                    "problem": f"source key '{source_key}' not found in snapshot",
-                })
+                conflicts.append(
+                    {
+                        "override_id": rel.get("id", ""),
+                        "problem": f"source key '{source_key}' not found in snapshot",
+                    }
+                )
 
         return conflicts
 
     def load_overrides(self) -> dict:
         """Load canonical namespaced YAML overrides; absence is distinct from corruption."""
-        path = self.overrides_path
-        if not os.path.exists(path):
+        if not self._storage_call(self.storage.exists, self.overrides_path):
             return {"schema_version": 1, "relationships": []}
         import yaml
-        with open(path, encoding="utf-8") as stream:
-            data = yaml.safe_load(stream)
+
+        data = yaml.safe_load(self._storage_call(self.storage.read_text, self.overrides_path))
         self.validate_overrides(data)
         return data
 
     @staticmethod
     def validate_overrides(data: dict) -> None:
-        if (not isinstance(data, dict) or type(data.get("schema_version")) is not int
-                or data.get("schema_version") != 1):
+        if (
+            not isinstance(data, dict)
+            or type(data.get("schema_version")) is not int
+            or data.get("schema_version") != 1
+        ):
             raise ValueError("Overrides require schema_version: 1")
         rels = data.get("relationships")
         if not isinstance(rels, list):
@@ -498,21 +560,35 @@ class Registry:
         if not isinstance(objects, dict) or not isinstance(entities, dict):
             raise ValueError("Overrides objects/entities must be mappings")
         objects = {**objects, **entities}
-        column_roles = {"dimension", "additive_measure", "non_additive_measure", "date", "id"}
+        column_roles = {
+            "dimension",
+            "additive_measure",
+            "non_additive_measure",
+            "date",
+            "id",
+        }
         aggregations = {"additive", "ratio_of_sums", "non_additive"}
         relationship_types = {"join", "temporal", "lineage", "forbidden"}
 
         def string_list(value, label, allow_empty=True):
-            if (not isinstance(value, list)
-                    or (not allow_empty and not value)
-                    or not all(isinstance(item, str) and item.strip() for item in value)):
+            if (
+                not isinstance(value, list)
+                or (not allow_empty and not value)
+                or not all(isinstance(item, str) and item.strip() for item in value)
+            ):
                 raise ValueError(f"{label} must be a list of non-empty strings")
 
         for object_key, override in objects.items():
-            if not isinstance(object_key, str) or not object_key.strip() or not isinstance(override, dict):
+            if (
+                not isinstance(object_key, str)
+                or not object_key.strip()
+                or not isinstance(override, dict)
+            ):
                 raise ValueError("Each object override requires a non-empty key and mapping")
             for field in ("role", "family", "time_column"):
-                if field in override and (not isinstance(override[field], str) or not override[field].strip()):
+                if field in override and (
+                    not isinstance(override[field], str) or not override[field].strip()
+                ):
                     raise ValueError(f"Object override {field} must be a non-empty string")
             if "grain" in override:
                 string_list(override["grain"], "Object override grain", allow_empty=False)
@@ -522,30 +598,57 @@ class Registry:
             if not isinstance(columns, dict):
                 raise ValueError("Object override columns must be a mapping")
             for column_name, column_override in columns.items():
-                if not isinstance(column_name, str) or not column_name.strip() or not isinstance(column_override, dict):
+                if (
+                    not isinstance(column_name, str)
+                    or not column_name.strip()
+                    or not isinstance(column_override, dict)
+                ):
                     raise ValueError("Each column override requires a non-empty name and mapping")
-                if "role" in column_override and (not isinstance(column_override["role"], str)
-                                                    or column_override["role"] not in column_roles):
+                if "role" in column_override and (
+                    not isinstance(column_override["role"], str)
+                    or column_override["role"] not in column_roles
+                ):
                     raise ValueError(f"Invalid column override role for {column_name}")
-                if "family" in column_override and (not isinstance(column_override["family"], str)
-                                                     or not column_override["family"].strip()):
-                    raise ValueError(f"Column override family for {column_name} must be a non-empty string")
+                if "family" in column_override and (
+                    not isinstance(column_override["family"], str)
+                    or not column_override["family"].strip()
+                ):
+                    raise ValueError(
+                        f"Column override family for {column_name} must be a non-empty string"
+                    )
                 if "limitations" in column_override:
-                    string_list(column_override["limitations"], f"Column override {column_name} limitations")
+                    string_list(
+                        column_override["limitations"],
+                        f"Column override {column_name} limitations",
+                    )
                 if "formula" in column_override:
                     formula = column_override["formula"]
                     if not isinstance(formula, dict):
-                        raise ValueError(f"Column override formula for {column_name} must be a mapping")
-                    if "expression" in formula and (not isinstance(formula["expression"], str)
-                                                      or not formula["expression"].strip()):
-                        raise ValueError(f"Formula expression for {column_name} must be a non-empty string")
+                        raise ValueError(
+                            f"Column override formula for {column_name} must be a mapping"
+                        )
+                    if "expression" in formula and (
+                        not isinstance(formula["expression"], str)
+                        or not formula["expression"].strip()
+                    ):
+                        raise ValueError(
+                            f"Formula expression for {column_name} must be a non-empty string"
+                        )
                     if "recompute_from" in formula:
-                        string_list(formula["recompute_from"], f"Formula recompute_from for {column_name}", allow_empty=False)
-                    if "aggregation" in formula and (not isinstance(formula["aggregation"], str)
-                                                       or formula["aggregation"] not in aggregations):
+                        string_list(
+                            formula["recompute_from"],
+                            f"Formula recompute_from for {column_name}",
+                            allow_empty=False,
+                        )
+                    if "aggregation" in formula and (
+                        not isinstance(formula["aggregation"], str)
+                        or formula["aggregation"] not in aggregations
+                    ):
                         raise ValueError(f"Invalid formula aggregation for {column_name}")
                     if not (formula.get("expression") or formula.get("recompute_from")):
-                        raise ValueError(f"Formula for {column_name} requires expression or recompute_from")
+                        raise ValueError(
+                            f"Formula for {column_name} requires expression or recompute_from"
+                        )
         seen = set()
         for rel in rels:
             if not isinstance(rel, dict):
@@ -558,7 +661,9 @@ class Registry:
             seen.add(rel["id"])
             if rel.get("type") not in relationship_types:
                 raise ValueError(f"Override {rel['id']} requires a valid relationship type")
-            if "reason" in rel and (not isinstance(rel["reason"], str) or not rel["reason"].strip()):
+            if "reason" in rel and (
+                not isinstance(rel["reason"], str) or not rel["reason"].strip()
+            ):
                 raise ValueError(f"Override {rel['id']} reason must be a non-empty string")
             if rel["type"] == "forbidden" and not rel.get("reason", "").strip():
                 raise ValueError(f"Forbidden override {rel['id']} requires a reason")
@@ -567,15 +672,19 @@ class Registry:
                     raise ValueError(f"Override {rel['id']} requires {field}")
                 string_list(rel[field], f"Override {field}")
 
+        try:
+            OverrideDocumentContract.model_validate(data)
+        except PydanticValidationError as exc:
+            raise DomainValidationError(
+                "Overrides document contains unsupported fields or invalid field types"
+            ) from exc
+
     def save_overrides(self, data: dict) -> None:
         self.validate_overrides(data)
         import yaml
-        os.makedirs(os.path.dirname(self.overrides_path), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".overrides-", dir=os.path.dirname(self.overrides_path), text=True)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                yaml.safe_dump(data, stream, allow_unicode=True, sort_keys=False)
-                stream.flush(); os.fsync(stream.fileno())
-            os.replace(tmp, self.overrides_path)
-        finally:
-            if os.path.exists(tmp): os.unlink(tmp)
+
+        with self._override_publish_lock():
+            self.storage.write_text_atomic(
+                self.overrides_path,
+                yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
+            )

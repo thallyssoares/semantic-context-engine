@@ -1,4 +1,5 @@
 """End-to-end demo across DuckDB, publication, human overrides and runtime."""
+
 import runpy
 
 

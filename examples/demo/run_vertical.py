@@ -7,11 +7,11 @@ import tempfile
 from pathlib import Path
 
 import duckdb
-from semantic_layer import (DeterministicFakeLLM, LocalStorage, SemanticEngine,
+from semantic_context_engine import (DeterministicFakeLLM, LocalStorage, SemanticEngine,
                             append_tool_instructions, load_view)
-from semantic_layer.config import SemanticConfig
-from semantic_layer.registry import Registry
-from semantic_layer.sources.duckdb import DuckDBSource
+from semantic_context_engine.config import SemanticConfig
+from semantic_context_engine.registry import Registry
+from semantic_context_engine.sources.duckdb import DuckDBSource
 
 
 def run_demo(storage_root: str | None = None) -> dict:
@@ -65,23 +65,26 @@ def run_demo(storage_root: str | None = None) -> dict:
     assert "D33 v1" in prompt
 
     view = load_view(storage, config.namespace)
-    index = view.as_tool()
-    detail = view.as_tool(["sales", "stores", "events"], columns=["revenue", "store_id"])
-    assert {item["chave"] for item in index} == {item["key"] for item in objects}
-    assert detail["disponivel"] is True, detail
-    assert next(c for c in detail["objetos"][0]["colunas"]
+    catalog_tool = view.as_tool()
+    index = catalog_tool()
+    detail = catalog_tool(["sales", "stores", "events"], columns=["revenue", "store_id"])
+    assert index["status"] == "fresh"
+    assert {item["chave"] for item in index["data"]} == {item["key"] for item in objects}
+    assert detail["status"] == "fresh" and detail["data"]["disponivel"] is True, detail
+    detail_data = detail["data"]
+    assert next(c for c in detail_data["objetos"][0]["colunas"]
                 if c["coluna"] == "revenue")["descricao"] == "Receita diária revisada pelo time."
-    relations = detail["cruzamentos_entre_eles"]
+    relations = detail_data["cruzamentos_entre_eles"]
     forbidden = next(r for r in relations if r["origem"] == "sales" and r["destino"] == "events")
     assert forbidden["tipo"] == "forbidden" and forbidden["servida"] is False
     assert forbidden["cuidado"] == "Agregue eventos antes de cruzar com vendas."
     assert any(r["tipo"] == "join" and r["servida"] for r in relations if r["destino"] == "stores")
     assert fake.calls.count("taxonomy") == 8, fake.calls  # four objects on dry-run and publish
     result = {"snapshot_version": registry.load_active().version,
-        "objects": len(index), "enrichment_stages": fake.calls,
+        "objects": len(index["data"]), "enrichment_stages": fake.calls,
         "grain_statuses": {k: v["status"] for k, v in published["enrichment"]["grain_checks"].items()},
         "accepted_relations": published["relations"]["accepted"],
-        "human_override_precedence": next(c for c in detail["objetos"][0]["colunas"]
+        "human_override_precedence": next(c for c in detail_data["objetos"][0]["colunas"]
                 if c["coluna"] == "revenue")["descricao"],
         "forbidden_served": forbidden["servida"],
         "instruction_block_attached": "D33 v1" in prompt}

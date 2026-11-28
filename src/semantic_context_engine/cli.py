@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import os
 import sys
+from semantic_context_engine.errors import safe_error_label
 from typing import Optional
 
-from semantic_layer.config import load_config, SemanticEngine
-from semantic_layer.models import StructuralSnapshot
+from semantic_context_engine.config import load_config, SemanticEngine
+from semantic_context_engine.models import StructuralSnapshot
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -20,9 +21,7 @@ def main(argv: Optional[list] = None) -> int:
     """
     import argparse
 
-    parser = argparse.ArgumentParser(
-        prog="semantic", description="Semantic layer for AI agents"
-    )
+    parser = argparse.ArgumentParser(prog="semantic", description="Semantic layer for AI agents")
     subparsers = parser.add_subparsers(dest="command", help="Comandos disponíveis")
 
     # sync
@@ -30,9 +29,14 @@ def main(argv: Optional[list] = None) -> int:
     sync_parser.add_argument(
         "--publish", action="store_true", help="Publicar se houver mudança viável"
     )
-    sync_parser.add_argument("--relations", action="store_true", help="Validar relações entre objetos")
-    sync_parser.add_argument("--recompute-relations", action="store_true",
-                             help="Recalcular relações mesmo quando os pares não mudaram")
+    sync_parser.add_argument(
+        "--relations", action="store_true", help="Validar relações entre objetos"
+    )
+    sync_parser.add_argument(
+        "--recompute-relations",
+        action="store_true",
+        help="Recalcular relações mesmo quando os pares não mudaram",
+    )
 
     # inspect
     inspect_parser = subparsers.add_parser("inspect", help="Inspect snapshot")
@@ -78,21 +82,27 @@ def main(argv: Optional[list] = None) -> int:
 
     try:
         config = load_config(config_path)
-    except Exception as e:
-        print(f"Erro ao carregar configuração: {e}")
+    except Exception:
+        print("Erro ao carregar configuração (invalid_configuration).")
         return 1
 
     try:
         engine = SemanticEngine(config)
-    except Exception as e:
-        print(f"Erro ao inicializar engine: {type(e).__name__}: {e}")
+    except Exception:
+        print("Erro ao inicializar engine (configuration_or_backend_unavailable).")
         return 1
 
     if args.command == "sync":
         try:
-            report = engine.sync(publish=args.publish, relations=args.relations,
-                                 recompute_relations=args.recompute_relations)
+            report = engine.sync(
+                publish=args.publish,
+                relations=args.relations,
+                recompute_relations=args.recompute_relations,
+            )
         except Exception as e:
+            # Keep the CLI contract actionable while never reflecting backend
+            # exception text (which may contain credentials or query data).
+            error_label = safe_error_label(e)
             report = {
                 "status": "failed",
                 "baseline": None,
@@ -101,7 +111,7 @@ def main(argv: Optional[list] = None) -> int:
                 "changed": {},
                 "removed": [],
                 "unchanged": [],
-                "failed": {"sync": f"{type(e).__name__}: {e}"},
+                "failed": {"sync": error_label},
                 "override_conflicts": [],
             }
         print_json(report)
@@ -109,7 +119,15 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command == "inspect":
         version = args.version
-        snapshot = engine._registry.load_snapshot(version) if version else engine._registry.load_active()
+        try:
+            snapshot = (
+                engine._registry.load_snapshot(version)
+                if version
+                else engine._registry.load_active()
+            )
+        except Exception as exc:
+            print(f"Snapshot indisponível ({safe_error_label(exc)}).")
+            return 1
         if snapshot is None:
             print("Nenhum snapshot encontrado.")
             return 1
@@ -121,25 +139,31 @@ def main(argv: Optional[list] = None) -> int:
             snapshot = engine._registry.activate_version(args.version)
             print(f"Ativado snapshot v{snapshot.version}")
             return 0
-        except ValueError as e:
-            print(f"Erro: {e}")
+        except Exception as e:
+            print(f"Erro ao ativar snapshot ({safe_error_label(e)}).")
             return 1
 
     if args.command == "overrides":
-        if args.overrides_cmd == "pull":
-            filepath = args.file
-            import yaml
-            data = engine._registry.load_overrides()
-            with open(filepath, "w", encoding="utf-8") as f:
-                yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
-            print(f"Overrides gravados em {filepath}")
-        elif args.overrides_cmd == "push":
-            import yaml
-            filepath = args.file
-            with open(filepath, "r", encoding="utf-8") as f:
-                data = yaml.safe_load(f)
-            engine._registry.save_overrides(data)
-            print(f"Overrides aplicados a partir de {filepath}")
+        try:
+            if args.overrides_cmd == "pull":
+                filepath = args.file
+                import yaml
+
+                data = engine._registry.load_overrides()
+                with open(filepath, "w", encoding="utf-8") as f:
+                    yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
+                print("Overrides exportados.")
+            elif args.overrides_cmd == "push":
+                import yaml
+
+                filepath = args.file
+                with open(filepath, "r", encoding="utf-8") as f:
+                    data = yaml.safe_load(f)
+                engine._registry.save_overrides(data)
+                print("Overrides aplicados.")
+        except Exception as exc:
+            print(f"Falha em overrides ({safe_error_label(exc)}).")
+            return 1
         return 0
 
     return 1
