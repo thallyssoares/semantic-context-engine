@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (V3 work in progress)
+## 0.3.0 (internal candidate; not published)
 
 - Relation work budgets count aggregate SQL statements for metered multi-statement adapters, pass the remaining budget into that adapter, and leave work retryable if the result cannot be completed within the cap. A failure reports known executed statements; an unmetered failure reserves the remaining pair budget and marks the count unknown.
 - Added `SemanticEngine.sync(recompile=True)` for explicit object-level semantic re-enrichment; unchanged syncs retain the no-provider-call behavior.
@@ -15,6 +15,7 @@
 - Added deterministic evaluation records/scoring and an E01–E12 synthetic pocket matrix that separates semantic failures from infrastructure errors. V3 remains partial: no live-provider verification or agent-level A/B evaluation.
 - Added an optional OpenAI Responses structured-output adapter with strict schemas, one shared client, bounded retry integration, sanitized errors and usage/duration provenance. Mocked transport tests pass; live provider verification is not performed.
 - Added unique full-coverage formula candidate selection from semantically proposed operands, per-approved-slice grain evidence, and bounded date/month and approved JSON-path relationship transforms. Ambiguous, unverified, unsupported, and empty-slice evidence remains explicit.
+- Verification is local and CI-only. The OpenAI adapter has mocked-transport coverage; no live-provider verification or agent-level A/B evaluation is claimed. This version has not been published.
 
 ## 0.2.0 (internal alpha; not published)
 

@@ -2,7 +2,7 @@
 
 Semantic Context Engine (SCE) compiles an allowlisted warehouse into a versioned semantic catalog. Applications can publish snapshots and load them later through a read-only runtime, without a warehouse connection or model client.
 
-This repository is an internal alpha checkout. The distribution name is configured as `semantic-context-engine`, but the package has not been published. Do not assume `pip install semantic-context-engine` is available from an index. The API and snapshot format may change before a stable release; see [CHANGELOG.md](CHANGELOG.md).
+This repository contains the internal `0.3.0` candidate for `semantic-context-engine`; it has not been published, so do not assume `pip install semantic-context-engine` is available from an index. The API and snapshot format may change before a stable release; see [CHANGELOG.md](CHANGELOG.md). Provider verification is limited to mocked transport tests: no live-provider run or agent-level A/B evaluation is claimed.
 
 ## Install from this checkout
 
