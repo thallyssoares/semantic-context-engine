@@ -36,6 +36,7 @@ class SemanticEngine:
         relations: bool = False,
         recompute_relations: bool = False,
         expected_baseline=None,
+        recompile: bool = False,
     ) -> Dict:
         """Executa um sync completo.
 
@@ -71,6 +72,11 @@ class SemanticEngine:
 
         from semantic_context_engine.pipeline import SemanticPipeline, RelationPipeline
 
+        if not isinstance(recompile, bool):
+            raise ValueError("recompile must be a boolean")
+        if recompile:
+            enrich = True
+
         semantic_state = SemanticPipeline(
             config=self.config, source=self.source, llm=self.llm
         ).process(
@@ -83,6 +89,7 @@ class SemanticEngine:
             relations,
             recompute_relations,
             publish,
+            recompile,
         )
         if "early_report" in semantic_state:
             return self._validated_report(semantic_state["early_report"])

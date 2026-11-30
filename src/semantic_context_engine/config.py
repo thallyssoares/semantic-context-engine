@@ -86,6 +86,36 @@ class SemanticConfig:
         if isinstance(query_budget, bool) or not isinstance(query_budget, int) or query_budget < 0:
             raise ValueError("enrichment.query_budget_per_object must be a non-negative integer")
         self.enrichment_query_budget = query_budget
+        hierarchy_budget = enrichment_cfg.get("hierarchy_query_budget_per_object", 0)
+        if (
+            isinstance(hierarchy_budget, bool)
+            or not isinstance(hierarchy_budget, int)
+            or not 0 <= hierarchy_budget <= 64
+        ):
+            raise ValueError(
+                "enrichment.hierarchy_query_budget_per_object must be an integer from 0 to 64"
+            )
+        self.hierarchy_query_budget = hierarchy_budget
+        formula_budget = enrichment_cfg.get("formula_query_budget_per_object", 4)
+        if (
+            isinstance(formula_budget, bool)
+            or not isinstance(formula_budget, int)
+            or not 0 <= formula_budget <= 64
+        ):
+            raise ValueError(
+                "enrichment.formula_query_budget_per_object must be an integer from 0 to 64"
+            )
+        self.formula_query_budget = formula_budget
+        discriminator_budget = enrichment_cfg.get("discriminator_query_budget_per_object", 0)
+        if (
+            isinstance(discriminator_budget, bool)
+            or not isinstance(discriminator_budget, int)
+            or not 0 <= discriminator_budget <= 64
+        ):
+            raise ValueError(
+                "enrichment.discriminator_query_budget_per_object must be an integer from 0 to 64"
+            )
+        self.discriminator_query_budget = discriminator_budget
         relations_cfg = raw.get("relations", {})
         if not isinstance(relations_cfg, dict):
             raise ValueError("Configuration relations must be a mapping")

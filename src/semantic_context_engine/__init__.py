@@ -17,12 +17,15 @@ from semantic_context_engine.sources.base import (
     SourceCapabilities,
     GrainAggregateSource,
     RelationshipAggregateSource,
+    MeteredRelationshipAggregateSource,
+    SemistructuredProfileSource,
 )
 from semantic_context_engine.enrichment import (
     StructuredLLM,
     DeterministicFakeLLM,
     EntitySemantic,
 )
+from semantic_context_engine.openai_adapter import OpenAIStructuredLLM
 
 # Registry and storage
 from semantic_context_engine.registry import Registry
@@ -37,6 +40,7 @@ from semantic_context_engine.domain_contracts import (
     SourceCapabilitiesContract,
     SyncReportContract,
     OverrideDocumentContract,
+    JsonProfilePolicyContract,
 )
 from semantic_context_engine.errors import (
     SemanticContextError,
@@ -49,6 +53,8 @@ from semantic_context_engine.errors import (
     StorageError,
     ProviderError,
     UnsupportedCapabilityError,
+    AggregateQueryBudgetExceeded,
+    AggregateQueryExecutionError,
 )
 from semantic_context_engine.integration import append_tool_instructions
 from semantic_context_engine.normalization import (
@@ -82,8 +88,11 @@ __all__ = [
     "SourceCapabilities",
     "GrainAggregateSource",
     "RelationshipAggregateSource",
+    "MeteredRelationshipAggregateSource",
+    "SemistructuredProfileSource",
     "StructuredLLM",
     "DeterministicFakeLLM",
+    "OpenAIStructuredLLM",
     "EntitySemantic",
     "Registry",
     "LocalStorage",
@@ -94,6 +103,7 @@ __all__ = [
     "SourceCapabilitiesContract",
     "SyncReportContract",
     "OverrideDocumentContract",
+    "JsonProfilePolicyContract",
     "SemanticContextError",
     "ValidationError",
     "ConfigurationError",
@@ -104,6 +114,8 @@ __all__ = [
     "StorageError",
     "ProviderError",
     "UnsupportedCapabilityError",
+    "AggregateQueryBudgetExceeded",
+    "AggregateQueryExecutionError",
     "append_tool_instructions",
     "load_view",
     "ObjectSnapshot",

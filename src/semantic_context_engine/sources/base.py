@@ -15,9 +15,46 @@ class GrainAggregateSource(Protocol):
 
 @runtime_checkable
 class RelationshipAggregateSource(Protocol):
+    """Legacy relationship adapter; each call must execute at most one aggregate statement."""
+
     def relationship_metrics(
-        self, left, right, left_keys: list[str], right_keys: list[str]
+        self,
+        left,
+        right,
+        left_keys: list[str],
+        right_keys: list[str],
+        *,
+        conditions: list[dict] | None = None,
     ) -> dict: ...
+
+
+@runtime_checkable
+class MeteredRelationshipAggregateSource(Protocol):
+    """Optional extension for adapters that need multiple statements per relation.
+
+    The implementation must reject insufficient budgets before executing and
+    return the exact number of aggregate SQL statements it executed. If it
+    raises after starting SQL, raise AggregateQueryExecutionError with the
+    exact number already executed; generic failures are conservatively charged
+    the full remaining budget by the caller.
+    """
+
+    def relationship_metrics_counted(
+        self,
+        left,
+        right,
+        left_keys: list[str],
+        right_keys: list[str],
+        *,
+        max_aggregate_queries: int,
+        conditions: list[dict] | None = None,
+        key_transforms: list[dict] | None = None,
+    ) -> tuple[dict, int]: ...
+
+
+@runtime_checkable
+class SemistructuredProfileSource(Protocol):
+    def profile_json_keys(self, key: str) -> dict: ...
 
 
 @runtime_checkable

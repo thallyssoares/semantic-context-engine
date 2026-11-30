@@ -198,6 +198,24 @@ class Registry:
         semantic_data: Optional[dict] = None,
         report_data: Optional[dict] = None,
     ) -> None:
+        """Publish through the same cross-process lock used by overrides."""
+        with self._override_publish_lock():
+            self._save_active_unlocked(
+                snapshot,
+                published=published,
+                expected_pointer=expected_pointer,
+                semantic_data=semantic_data,
+                report_data=report_data,
+            )
+
+    def _save_active_unlocked(
+        self,
+        snapshot: StructuralSnapshot,
+        published: bool = False,
+        expected_pointer=_UNSPECIFIED_POINTER,
+        semantic_data: Optional[dict] = None,
+        report_data: Optional[dict] = None,
+    ) -> None:
         """Salva o snapshot como ativo (ponteiro).
 
         Ordens seguras: snapshot persistido primeiro; ativo só atualizado se persistir.
@@ -246,6 +264,9 @@ class Registry:
                             "discriminator": vk.discriminator,
                             "key": vk.key,
                             "value_type": vk.value_type,
+                            "rows": vk.rows,
+                            "present": vk.present,
+                            "status": vk.status,
                         }
                     )
                 objects_serialized[key] = {
@@ -268,7 +289,7 @@ class Registry:
                     "ddl_raw": getattr(obj, "ddl_raw", ""),
                     "ddl_error": getattr(obj, "ddl_error", ""),
                     "dependencies": list(getattr(obj, "dependencies", set())),
-                    "variant_keys": getattr(obj, "variant_keys", []),
+                    "variant_keys": vk_list,
                     "declared_constraints": getattr(obj, "declared_constraints", []),
                     "fingerprint": getattr(obj, "fingerprint", ""),
                     "discovered_at": getattr(obj, "discovered_at", ""),
@@ -332,7 +353,11 @@ class Registry:
             raise ValueError(f"Version {version} is incomplete: report artifact is invalid")
         if report.get("semantic_present") and self.load_semantic(version) == {}:
             raise ValueError(f"Version {version} is incomplete: semantic artifact is missing")
-        self.save_active(snapshot, published=False, expected_pointer=baseline_pointer)
+        # Keep slow artifact validation outside the critical section so an
+        # unrelated writer can proceed; serialize only the activation CAS
+        # against all other pointer and override writers.
+        with self._override_publish_lock():
+            self._save_active_unlocked(snapshot, published=False, expected_pointer=baseline_pointer)
         return snapshot
 
     def publish(
@@ -358,18 +383,47 @@ class Registry:
         )
         current_active = self.load_active(pointer=baseline_pointer)
         if current_active and current_active.version == structural_snapshot.version:
-            # Já está ativa; não sobrescrever
-            return {
-                "status": "no_changes",
-                "baseline": current_active.version,
-                "candidate": structural_snapshot.version,
-                "added": [],
-                "changed": {},
-                "removed": [],
-                "unchanged": list(current_active.objects.keys()),
-                "failed": {},
-                "override_conflicts": [],
-            }
+            # A no-op still has to be truthful about the state against which it
+            # was compiled. Hold the override lock so a human edit cannot race
+            # the revision check; compare the complete pointer token so a
+            # publication (including same-version metadata changes) is visible.
+            with self._override_publish_lock():
+                live_pointer = self.read_active_pointer()
+                override_changed = (
+                    expected_override_revision is not None
+                    and self.override_revision() != expected_override_revision
+                )
+                if live_pointer != baseline_pointer or override_changed:
+                    live_active = self.load_active(pointer=live_pointer)
+                    message = (
+                        "Overrides changed during compilation; publish aborted"
+                        if override_changed
+                        else "Concurrent publication: active baseline differs from compiled version"
+                    )
+                    return {
+                        "status": "failed",
+                        "baseline": live_active.version if live_active else None,
+                        "compiled_against": baseline_pointer,
+                        "candidate": structural_snapshot.version,
+                        "added": [],
+                        "changed": {},
+                        "removed": [],
+                        "unchanged": [],
+                        "failed": {"publish": message},
+                        "override_conflicts": [],
+                    }
+                # Use the live read as the consistency point for this no-op.
+                return {
+                    "status": "no_changes",
+                    "baseline": current_active.version,
+                    "candidate": structural_snapshot.version,
+                    "added": [],
+                    "changed": {},
+                    "removed": [],
+                    "unchanged": list(current_active.objects.keys()),
+                    "failed": {},
+                    "override_conflicts": [],
+                }
 
         # Calcular diff vs baseline
         if current_active:
@@ -422,7 +476,7 @@ class Registry:
                     raise PublicationConflictError(
                         "Overrides changed during compilation; publish aborted"
                     )
-                self.save_active(
+                self._save_active_unlocked(
                     structural_snapshot,
                     published=True,
                     expected_pointer=baseline_pointer,

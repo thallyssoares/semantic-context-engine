@@ -33,8 +33,32 @@ class ProviderError(SemanticContextError, RuntimeError):
     """An optional semantic provider failed to return usable output."""
 
 
+class ProviderPermanentError(ProviderError):
+    """Provider configuration, authentication, or request cannot be retried."""
+
+
+class ProviderTransientError(ProviderError):
+    """Provider transport or service error may succeed on a bounded retry."""
+
+
 class UnsupportedCapabilityError(SemanticContextError, RuntimeError):
     """A requested operation is not supported by the configured source."""
+
+
+class AggregateQueryBudgetExceeded(SemanticContextError, RuntimeError):
+    """A source cannot complete an aggregate result within its statement budget."""
+
+
+class AggregateQueryExecutionError(SemanticContextError, RuntimeError):
+    """A metered source failed after executing a known number of statements."""
+
+    def __init__(self, executed_count: int) -> None:
+        if isinstance(executed_count, bool) or not isinstance(executed_count, int):
+            raise TypeError("executed_count must be an integer")
+        if executed_count < 0:
+            raise ValueError("executed_count must not be negative")
+        self.executed_count = executed_count
+        super().__init__("Aggregate relationship validation failed after execution")
 
 
 def safe_error_label(exc: BaseException) -> str:
@@ -70,7 +94,11 @@ __all__ = [
     "SourceError",
     "StorageError",
     "ProviderError",
+    "ProviderPermanentError",
+    "ProviderTransientError",
     "UnsupportedCapabilityError",
+    "AggregateQueryBudgetExceeded",
+    "AggregateQueryExecutionError",
     "ConfigurationError",
     "safe_error_label",
 ]

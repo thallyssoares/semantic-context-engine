@@ -125,13 +125,22 @@ def compute_fingerprint(
     # Normalize variant_keys
     norm_variant_keys: List[dict] = []
     if variant_keys:
-        for vk in sorted(variant_keys, key=lambda x: x.get("column", "")):
+        for vk in sorted(
+            variant_keys,
+            key=lambda x: (
+                x.get("column", ""),
+                x.get("discriminator", ""),
+                x.get("key", ""),
+                x.get("value_type", ""),
+            ),
+        ):
             norm_variant_keys.append(
                 {
                     "column": vk.get("column", ""),
                     "discriminator": vk.get("discriminator", ""),
                     "key": vk.get("key", ""),
                     "value_type": vk.get("value_type", ""),
+                    "status": vk.get("status", "complete"),
                 }
             )
 

@@ -15,6 +15,7 @@ dependencies = [
 ]
 [project.optional-dependencies]
 duckdb = ["duckdb>=1.0"]
+openai = ["openai>=1.66"]
 dev = [
     "pytest==8.4.2",
     "pytest-mock==3.15.1",
@@ -48,4 +49,4 @@ include = ["semantic_context_engine*"]
 exclude = ["plans", "examples", "tests*"]
 
 [tool.setuptools.package-data]
-semantic_context_engine = ["instructions/*.md"]
+semantic_context_engine = ["instructions/*.md", "prompts/v1/*.md"]

@@ -25,11 +25,18 @@ def run_demo(storage_root: str | None = None) -> dict:
     connection.execute("INSERT INTO stores VALUES (1, 'north'), (2, 'south')")
     connection.execute("CREATE TABLE monthly_targets(month DATE, store_id INTEGER, target DOUBLE)")
     connection.execute("INSERT INTO monthly_targets VALUES ('2026-01-01', 1, 100), ('2026-01-01', 2, 120)")
-    connection.execute("CREATE TABLE events(event_id INTEGER, store_id INTEGER, event_type VARCHAR)")
-    connection.execute("INSERT INTO events VALUES (1, 1, 'campaign'), (2, 1, 'outage'), (3, 2, 'campaign')")
+    connection.execute("CREATE TABLE events(event_id INTEGER, store_id INTEGER, event_type VARCHAR, payload JSON)")
+    connection.execute("INSERT INTO events VALUES "
+        "(1, 1, 'ruptura', '{\"product_id\":11,\"duration\":2}'), "
+        "(2, 1, 'ruptura', '{\"product_id\":11,\"duration\":1}'), "
+        "(3, 2, 'preco', '{\"product_id\":12,\"new_price\":75}')")
 
     objects = [{"key": key, "fqn": f"main.{key}"}
-               for key in ("sales", "stores", "monthly_targets", "events")]
+               for key in ("sales", "stores", "monthly_targets")]
+    objects.append({"key": "events", "fqn": "main.events", "json_profiles": [{
+        "column": "payload", "discriminator_column": "event_type",
+        "approved_values": ["ruptura", "preco"], "max_keys": 8,
+    }]})
     config = SemanticConfig({"namespace": "vertical_demo", "source": {"type": "duckdb"},
         "objects": objects, "storage": {"uri": str(root)},
         "relations": {"max_pairs_per_run": 20, "query_budget_per_pair": 1},
@@ -37,6 +44,9 @@ def run_demo(storage_root: str | None = None) -> dict:
     storage = LocalStorage(str(root))
     registry = Registry(storage, config.namespace)
     source = DuckDBSource(connection, objects)
+    profile = source.profile_json_keys("events")
+    assert profile["status"] == "complete", profile
+    assert all("value" not in item for group in profile["slices"] for item in group["keys"])
     fake = DeterministicFakeLLM()
     engine = SemanticEngine(config, registry=registry, source=source, llm=fake)
 
@@ -88,6 +98,8 @@ def run_demo(storage_root: str | None = None) -> dict:
                 if c["coluna"] == "revenue")["descricao"],
         "forbidden_served": forbidden["servida"],
         "instruction_block_attached": "D33 v1" in prompt}
+    result["profile_status"] = profile["status"]
+    result["approved_profile_slices"] = [item["value"] for item in profile["slices"]]
     connection.close()
     if holder is not None:
         holder.cleanup()

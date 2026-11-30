@@ -6,7 +6,11 @@ from typing import Any
 from semantic_context_engine.sources.base import Source
 from semantic_context_engine.enrichment import StructuredLLM
 from semantic_context_engine.registry import Registry
-from semantic_context_engine.errors import safe_error_label
+from semantic_context_engine.errors import (
+    AggregateQueryBudgetExceeded,
+    AggregateQueryExecutionError,
+    safe_error_label,
+)
 
 
 class SemanticPipeline:
@@ -28,6 +32,7 @@ class SemanticPipeline:
         relations: bool,
         recompute_relations: bool,
         publish: bool,
+        recompile: bool = False,
     ):
         semantic_data = None
         enrichment_report = None
@@ -76,7 +81,7 @@ class SemanticPipeline:
                             cache[token] = value
                     semantic_data = {
                         **prior_semantic,
-                        "schema_version": 1,
+                        "schema_version": prior_semantic.get("schema_version", 1),
                         "entities": entities,
                         "relationships": relationships,
                         "relationship_cache": cache,
@@ -112,16 +117,21 @@ class SemanticPipeline:
             entities = dict(previous.get("entities", {}))
             for removed_key in report.get("removed", []):
                 entities.pop(removed_key, None)
-            enrichment_keys: list[str] = list(report.get("added", [])) + list(
-                report.get("changed", {}).keys()
-            )
-            # A prior structural-only publish can be enriched later without
-            # pretending that its structure changed.
-            enrichment_keys.extend(
-                key
-                for key in candidate.objects
-                if key not in entities and key not in enrichment_keys
-            )
+            if recompile:
+                # This is deliberately explicit: prompt/model changes do not
+                # trigger provider work on ordinary unchanged syncs.
+                enrichment_keys = sorted(candidate.objects)
+            else:
+                enrichment_keys = list(report.get("added", [])) + list(
+                    report.get("changed", {}).keys()
+                )
+                # A prior structural-only publish can be enriched later without
+                # pretending that its structure changed.
+                enrichment_keys.extend(
+                    key
+                    for key in candidate.objects
+                    if key not in entities and key not in enrichment_keys
+                )
             from semantic_context_engine.enrichment import enrich_object
 
             enriched_keys = []
@@ -134,6 +144,11 @@ class SemanticPipeline:
                         candidate.objects[key],
                         self.llm,
                         query_budget=self.config.enrichment_query_budget,
+                        hierarchy_query_budget=getattr(self.config, "hierarchy_query_budget", 0),
+                        formula_query_budget=getattr(self.config, "formula_query_budget", 4),
+                        discriminator_query_budget=getattr(
+                            self.config, "discriminator_query_budget", 0
+                        ),
                     ).to_dict()
                     entities[key] = entity
                     enriched_keys.append(key)
@@ -146,13 +161,18 @@ class SemanticPipeline:
                 report["status"] = "failed"
                 report["enrichment_failed"] = enrichment_failed
                 return {"early_report": report}
-            semantic_data = {**previous, "schema_version": 1, "entities": entities}
+            semantic_data = {
+                **previous,
+                "schema_version": previous.get("schema_version", 1),
+                "entities": entities,
+            }
             if "semantic_pending" in previous:
                 semantic_data["semantic_pending"] = []
             enrichment_report = {
                 "status": "complete",
                 "enriched": enriched_keys,
                 "grain_checks": grain_checks,
+                "recompiled": recompile,
             }
             if enriched_keys and report.get("status") == "no_changes":
                 report["status"] = "published" if publish else "dry_run"
@@ -214,6 +234,7 @@ class RelationPipeline:
     ):
         if relations or recompute_relations:
             from semantic_context_engine.relations import (
+                candidate_identity,
                 deterministic_candidates,
                 validate_candidates,
             )
@@ -266,14 +287,104 @@ class RelationPipeline:
                     return {"early_report": report}
             prior_relationships = prior_semantic.get("relationships", [])
             prior_cache = prior_semantic.get("relationship_cache", {})
+            prior_work = prior_semantic.get("relationship_work", {})
             if not isinstance(prior_relationships, list):
                 report["status"] = "failed"
                 report.setdefault("failed", {})["relations"] = "Baseline relationships are corrupt"
                 return {"early_report": report}
             if not isinstance(prior_cache, dict):
                 prior_cache = {}
+            if not isinstance(prior_work, dict):
+                prior_work = {}
 
             candidates = deterministic_candidates(snapshots_objects)
+            # Keep previous model proposals in the work set so an interrupted
+            # run can resume them even when a later invocation has no provider.
+            known_candidate_ids = {candidate_identity(item) for item in candidates}
+            for old in prior_relationships:
+                if (
+                    isinstance(old, dict)
+                    and old.get("origin") == "llm"
+                    and isinstance(old.get("source"), str)
+                    and isinstance(old.get("target"), str)
+                    and old["source"] in snapshots_objects
+                    and old["target"] in snapshots_objects
+                ):
+                    candidate = {
+                        key: old[key]
+                        for key in (
+                            "source",
+                            "target",
+                            "source_keys",
+                            "target_keys",
+                            "type",
+                            "origin",
+                            "conditions",
+                            "transformations",
+                        )
+                        if key in old
+                    }
+                    if candidate_identity(candidate) not in known_candidate_ids:
+                        candidates.append(candidate)
+                        known_candidate_ids.add(candidate_identity(candidate))
+
+            def work_signature(item):
+                pair_token = pair_of(item)
+                source_obj = snapshots_objects.get(item.get("source"))
+                target_obj = snapshots_objects.get(item.get("target"))
+                payload = {
+                    "candidate": candidate_identity(item),
+                    "source_fingerprint": getattr(source_obj, "fingerprint", None),
+                    "target_fingerprint": getattr(target_obj, "fingerprint", None),
+                    "override_signature": override_signature(pair_token) if pair_token else None,
+                    "min_match_rate": self.config.relation_min_match_rate,
+                    "evidence_policy": "relationship-validation-v1",
+                    "aggregate_capability": bool(
+                        getattr(
+                            getattr(self.source, "capabilities", None),
+                            "relationship_aggregate",
+                            False,
+                        )
+                    ),
+                }
+                raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+            candidate_signatures = {
+                candidate_identity(item): work_signature(item) for item in candidates
+            }
+            prior_result_by_id = {}
+            for old in prior_relationships:
+                if isinstance(old, dict):
+                    old_id = old.get("candidate_id") or candidate_identity(old)
+                    prior_result_by_id[old_id] = old
+
+            candidates_per_pair: dict[str, int] = {}
+            for item in candidates:
+                token = pair_of(item)
+                if token:
+                    candidates_per_pair[token] = candidates_per_pair.get(token, 0) + 1
+            legacy_reusable_ids = set()
+            if not prior_work and not recompute_relations:
+                for item in candidates:
+                    cid = candidate_identity(item)
+                    token = pair_of(item)
+                    old = prior_result_by_id.get(cid)
+                    if (
+                        token
+                        and candidates_per_pair.get(token) == 1
+                        and prior_cache.get(token) == override_signature(token)
+                        and isinstance(old, dict)
+                        and (
+                            old.get("verdict") != "not_checked"
+                            or old.get("metrics")
+                            or "unsupported" in old.get("caution", "")
+                            or "forbidden" in old.get("caution", "")
+                            or "lineage is structural evidence" in old.get("caution", "")
+                        )
+                    ):
+                        legacy_reusable_ids.add(cid)
+
             prior_pairs = {pair_of(item) for item in prior_relationships if pair_of(item)}
             object_keys = set(snapshots_objects)
             import itertools
@@ -292,7 +403,7 @@ class RelationPipeline:
                 | set(report.get("removed", []))
             )
             all_pair_tokens = current_pairs | prior_pairs | override_pairs | set(prior_cache)
-            if recompute_relations or not prior_cache:
+            if recompute_relations or (not prior_cache and not prior_work):
                 affected_pairs = set(current_pairs) | (prior_pairs & current_pairs)
             else:
                 affected_pairs = {
@@ -304,17 +415,29 @@ class RelationPipeline:
                         or prior_cache.get(token) != override_signature(token)
                     )
                 }
-            run_pair_tokens = sorted(affected_pairs)[: self.config.relation_max_pairs]
+            # A candidate-level pending/retryable record always reopens its
+            # pair; a pair digest alone cannot mark a partially processed pair
+            # complete.
+            for item in candidates:
+                cid = candidate_identity(item)
+                work = prior_work.get(cid)
+                if not isinstance(work, dict) and cid in legacy_reusable_ids:
+                    continue
+                if not isinstance(work, dict) or work.get("signature") != candidate_signatures[cid]:
+                    if pair_of(item) in current_pairs:
+                        affected_pairs.add(pair_of(item))
+                elif work.get("state") in {"pending", "retryable"}:
+                    if pair_of(item) in current_pairs:
+                        affected_pairs.add(pair_of(item))
+            ordered_pairs = sorted(affected_pairs)
+            cursor = prior_semantic.get("relation_pair_cursor")
+            if isinstance(cursor, str) and ordered_pairs:
+                ordered_pairs = [token for token in ordered_pairs if token > cursor] + [
+                    token for token in ordered_pairs if token <= cursor
+                ]
+            run_pair_tokens = ordered_pairs[: self.config.relation_max_pairs]
             run_pair_set = set(run_pair_tokens)
-            removed_objects = set(report.get("removed", []))
-            # Unaffected pairs are carried exactly as loaded. Pairs touching
-            # removed objects disappear; changed pairs must be recomputed.
-            carried = [
-                item
-                for item in prior_relationships
-                if pair_of(item) not in affected_pairs
-                and not (set(pair_members(pair_of(item))) & removed_objects)
-            ]
+            all_candidate_specs = list(candidates)
             candidates = [item for item in candidates if pair_of(item) in run_pair_set]
             llm_rejections = 0
             generated: dict[str, list[dict[str, Any]]] = {"proposals": [], "annotations": []}
@@ -337,6 +460,16 @@ class RelationPipeline:
                                     "columns": {
                                         name: col.data_type for name, col in obj.columns.items()
                                     },
+                                    "variant_keys": [
+                                        {
+                                            "column": item.column,
+                                            "discriminator": item.discriminator,
+                                            "key": item.key,
+                                            "value_type": item.value_type,
+                                            "status": item.status,
+                                        }
+                                        for item in obj.variant_keys
+                                    ],
                                 }
                                 for key, obj in affected_objects.items()
                             },
@@ -361,22 +494,21 @@ class RelationPipeline:
                         generated["annotations"], list
                     ):
                         raise ValueError("relations proposals and annotations must be lists")
-                    known = {
-                        (
-                            c["source"],
-                            c["target"],
-                            tuple(c["source_keys"]),
-                            tuple(c["target_keys"]),
-                        )
-                        for c in candidates
-                    }
+                    known = {candidate_identity(item) for item in candidates}
                     for item in generated["proposals"]:
-                        if not isinstance(item, dict) or set(item) != {
-                            "source",
-                            "target",
-                            "source_keys",
-                            "target_keys",
-                        }:
+                        if (
+                            not isinstance(item, dict)
+                            or set(item)
+                            - {
+                                "source",
+                                "target",
+                                "source_keys",
+                                "target_keys",
+                                "transformations",
+                                "conditions",
+                            }
+                            or not {"source", "target", "source_keys", "target_keys"} <= set(item)
+                        ):
                             llm_rejections += 1
                             continue
                         sk, tk = item["source_keys"], item["target_keys"]
@@ -406,63 +538,246 @@ class RelationPipeline:
                         ):
                             llm_rejections += 1
                             continue
-                        signature = (
-                            item["source"],
-                            item["target"],
-                            tuple(sk),
-                            tuple(tk),
-                        )
+                        proposal = {**item, "origin": "llm", "type": "join"}
+                        signature = candidate_identity(proposal)
                         if signature not in known:
-                            candidates.append({**item, "origin": "llm", "type": "join"})
+                            candidates.append(proposal)
+                            all_candidate_specs.append(proposal)
                             known.add(signature)
                 except Exception as exc:
                     report["status"] = "failed"
                     report.setdefault("failed", {})["relations"] = safe_error_label(exc)
                     return {"early_report": report}
 
-            # Limits are over distinct object pairs per run and candidate
-            # aggregate validations per pair. Carrying old results costs no queries.
-            selected_pairs = list(run_pair_tokens)
-            selected_candidates: list[dict[str, Any]] = []
-            for item in candidates:
-                token = pair_of(item)
-                if (
-                    sum(bool(pair_of(selected) == token) for selected in selected_candidates)
-                    < self.config.relation_query_budget_per_pair
+            # Persist work per candidate; pair selection and pair cache are not
+            # evidence that every candidate in that pair completed.
+            def candidate_priority(item):
+                cid = candidate_identity(item)
+                old_work = prior_work.get(cid)
+                if not isinstance(old_work, dict) or old_work.get("signature") != work_signature(
+                    item
                 ):
-                    selected_candidates.append(item)
-            candidates = selected_candidates
-            if candidates:
+                    return (1, cid)
+                state = old_work.get("state")
+                return (
+                    0 if state in {"completed", "blocked"} else 2 if state == "retryable" else 1,
+                    cid,
+                )
+
+            all_candidate_specs.sort(key=candidate_priority)
+            work_records: dict[str, dict[str, str]] = {}
+            result_records: dict[str, dict[str, Any]] = {}
+            query_counts: dict[str, int] = {}
+            aggregate_queries = 0
+            aggregate_query_count_unknown = False
+            processed_pairs: set[str] = set()
+            for item in all_candidate_specs:
+                cid = candidate_identity(item)
+                token = pair_of(item)
+                forbidden_candidate = (
+                    frozenset((item.get("source"), item.get("target"))) in forbidden
+                )
+                signature = work_signature(item)
+                previous = prior_work.get(cid)
+                same_evidence = (
+                    isinstance(previous, dict) and previous.get("signature") == signature
+                )
+                previous_state = (
+                    previous.get("state")
+                    if isinstance(previous, dict) and previous.get("signature") == signature
+                    else None
+                )
+                reusable = (
+                    (
+                        same_evidence
+                        and previous_state in {"completed", "blocked"}
+                        or cid in legacy_reusable_ids
+                    )
+                    and not recompute_relations
+                    and cid in prior_result_by_id
+                )
+                if reusable:
+                    result = dict(prior_result_by_id[cid])
+                    result["candidate_id"] = cid
+                    state = previous_state
+                    if cid in legacy_reusable_ids and state is None:
+                        state = (
+                            "completed"
+                            if result.get("verdict") != "not_checked" or result.get("metrics")
+                            else "blocked"
+                        )
+                    assert state in {"completed", "blocked"}
+                    work_records[cid] = {
+                        "signature": signature,
+                        "state": str(state),
+                    }
+                    result_records[cid] = result
+                    continue
+
+                if token not in run_pair_set:
+                    state = "retryable" if previous_state == "retryable" else "pending"
+                    result = {
+                        **item,
+                        "candidate_id": cid,
+                        "verdict": "not_checked",
+                        "served": False,
+                        "metrics": {},
+                        "caution": "affected pair not revalidated because the run budget was exhausted",
+                    }
+                    work_records[cid] = {"signature": signature, "state": state}
+                    result_records[cid] = result
+                    continue
+
+                # A zero aggregate budget still permits deterministic no-query
+                # outcomes (forbidden and lineage); join evidence stays pending.
+                if (
+                    self.config.relation_query_budget_per_pair < 1
+                    and not forbidden_candidate
+                    and item.get("type") != "lineage"
+                ):
+                    state = "retryable" if previous_state == "retryable" else "pending"
+                    result = {
+                        **item,
+                        "candidate_id": cid,
+                        "verdict": "not_checked",
+                        "served": False,
+                        "metrics": {},
+                        "caution": "affected pair not revalidated because the run budget was exhausted",
+                    }
+                    work_records[cid] = {"signature": signature, "state": state}
+                    result_records[cid] = result
+                    continue
+
+                # Rejected-forbidden and structural lineage candidates consume
+                # no aggregate budget. Other work is bounded per pair and the
+                # remaining candidates stay explicitly pending for the next run.
+                no_query = forbidden_candidate or item.get("type") == "lineage"
+                if (
+                    not no_query
+                    and query_counts.get(token, 0) >= self.config.relation_query_budget_per_pair
+                ):
+                    state = "retryable" if previous_state == "retryable" else "pending"
+                    result = {
+                        **item,
+                        "candidate_id": cid,
+                        "verdict": "not_checked",
+                        "served": False,
+                        "metrics": {},
+                        "caution": "affected pair not revalidated because the run budget was exhausted",
+                    }
+                    work_records[cid] = {"signature": signature, "state": state}
+                    result_records[cid] = result
+                    continue
 
                 class CountingSource:
-                    def __init__(self, wrapped):
+                    def __init__(self, wrapped, remaining):
                         self.wrapped = wrapped
                         self.aggregate_queries = 0
+                        self.charged_queries = 0
+                        self.count_unknown = False
+                        self.remaining = remaining
 
                     @property
                     def capabilities(self):
                         return self.wrapped.capabilities
 
                     def relationship_metrics(self, *args, **kwargs):
+                        counted = getattr(self.wrapped, "relationship_metrics_counted", None)
+                        if callable(counted):
+                            try:
+                                metrics, count = counted(
+                                    *args,
+                                    max_aggregate_queries=self.remaining,
+                                    **kwargs,
+                                )
+                            except AggregateQueryExecutionError as exc:
+                                count = exc.executed_count
+                                if count > self.remaining:
+                                    self.aggregate_queries += count
+                                    self.charged_queries += count
+                                    raise AggregateQueryBudgetExceeded(
+                                        "Source exceeded its aggregate statement budget"
+                                    ) from None
+                                self.aggregate_queries += count
+                                self.charged_queries += count
+                                raise
+                            except AggregateQueryBudgetExceeded:
+                                raise
+                            except Exception:
+                                # The source may have issued statements before
+                                # failing. Keep the report truthful (unknown)
+                                # and reserve the rest of the pair budget.
+                                self.count_unknown = True
+                                self.charged_queries += self.remaining
+                                raise
+                            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                                self.count_unknown = True
+                                self.charged_queries += self.remaining
+                                raise RuntimeError(
+                                    "Source returned an invalid aggregate statement count"
+                                )
+                            self.aggregate_queries += count
+                            self.charged_queries += count
+                            if count == 0:
+                                raise AggregateQueryBudgetExceeded(
+                                    "Source returned no aggregate statement evidence"
+                                )
+                            if count > self.remaining:
+                                raise AggregateQueryBudgetExceeded(
+                                    "Source exceeded its aggregate statement budget"
+                                )
+                            return metrics
+                        # The original extension contract is one aggregate SQL
+                        # statement per relationship_metrics call. Multi-query
+                        # adapters must implement relationship_metrics_counted.
                         self.aggregate_queries += 1
+                        self.charged_queries += 1
                         return self.wrapped.relationship_metrics(*args, **kwargs)
 
-                counting_source = CountingSource(self.source)
-                recomputed = validate_candidates(
+                remaining_query_budget = (
+                    self.config.relation_query_budget_per_pair - query_counts.get(token, 0)
+                )
+                counting_source = CountingSource(self.source, remaining_query_budget)
+                result = validate_candidates(
                     counting_source,
                     snapshots_objects,
-                    candidates,
+                    [item],
                     min_match_rate=self.config.relation_min_match_rate,
-                    query_budget_per_pair=self.config.relation_query_budget_per_pair,
+                    query_budget_per_pair=1,
                     forbidden_pairs=forbidden,
                     entities=(semantic_data or {}).get("entities", {}),
-                )
-                aggregate_queries = counting_source.aggregate_queries
-            else:
-                recomputed = []
-                aggregate_queries = 0
+                )[0]
+                aggregate_queries += counting_source.aggregate_queries
+                aggregate_query_count_unknown |= counting_source.count_unknown
+                if counting_source.charged_queries:
+                    query_counts[token] = (
+                        query_counts.get(token, 0) + counting_source.charged_queries
+                    )
+                result["candidate_id"] = cid
+                caution = result.get("caution", "")
+                if forbidden_candidate:
+                    state = "blocked"
+                elif item.get("type") == "lineage":
+                    state = "completed"
+                elif result.get("verdict") != "not_checked" or result.get("metrics"):
+                    state = "completed"
+                elif (
+                    "unsupported_capability" in caution
+                    or "validation_failed" in caution
+                    or "invalid" in caution
+                    or "unsupported" in caution
+                    or "time-only" in caution
+                ):
+                    state = "blocked"
+                else:
+                    state = "retryable"
+                work_records[cid] = {"signature": signature, "state": state}
+                result_records[cid] = result
+                processed_pairs.add(token)
+
+            relation_results = [result_records[cid] for cid in sorted(result_records)]
             if self.llm is not None and generated["annotations"]:
-                by_id = {r["id"]: r for r in recomputed}
+                by_id = {r["id"]: r for r in relation_results if r.get("id")}
                 for annotation in generated["annotations"]:
                     if (
                         not isinstance(annotation, dict)
@@ -480,32 +795,36 @@ class RelationPipeline:
                         rel["caution"] = (
                             rel["caution"] + "; " if rel["caution"] else ""
                         ) + annotation["caution"]
-            uncomputed_tokens = affected_pairs - {pair_of(item) for item in recomputed}
-            evaluated_tokens = {pair_of(item) for item in recomputed}
-            for item in prior_relationships:
-                token = pair_of(item)
-                if token in uncomputed_tokens and token in current_pairs:
-                    stale = dict(item)
-                    stale.update(
-                        {
-                            "verdict": "not_checked",
-                            "served": False,
-                            "metrics": {},
-                            "caution": "affected pair not revalidated because the run budget was exhausted",
-                        }
-                    )
-                    recomputed.append(stale)
-            relation_results = carried + recomputed
+            unfinished_pairs = {
+                pair_of(item)
+                for item in all_candidate_specs
+                if work_records.get(candidate_identity(item), {}).get("state")
+                in {"pending", "retryable"}
+            }
             relation_cache = {
                 token: override_signature(token)
                 for token in current_pairs
-                if token in run_pair_set or (token not in affected_pairs and token in prior_cache)
+                if token not in unfinished_pairs
+                and (
+                    token in run_pair_set or (token not in affected_pairs and token in prior_cache)
+                )
+            }
+            evaluated_tokens = processed_pairs
+            reused_pairs = {
+                pair_of(prior_result_by_id[cid])
+                for cid, work in work_records.items()
+                if work.get("state") == "completed"
+                and cid in prior_result_by_id
+                and pair_of(prior_result_by_id[cid]) not in processed_pairs
             }
             relation_summary = {
                 "pairs_computed": len(evaluated_tokens),
-                "pairs_carried": len({pair_of(r) for r in carried}),
+                "pairs_carried": len(reused_pairs),
                 "aggregate_queries": aggregate_queries,
-                "pairs_deferred_budget": len(affected_pairs - set(selected_pairs)),
+                "aggregate_query_count_unknown": aggregate_query_count_unknown,
+                "pairs_deferred_budget": len(
+                    (affected_pairs - run_pair_set) | (unfinished_pairs & run_pair_set)
+                ),
                 "llm_proposals_rejected": llm_rejections,
                 "pairs_forbidden_skipped": sum(
                     "forbidden" in r.get("caution", "") for r in relation_results
@@ -538,6 +857,10 @@ class RelationPipeline:
                 }
             semantic_data["relationships"] = relation_results
             semantic_data["relationship_cache"] = relation_cache
+            semantic_data["relationship_work"] = dict(sorted(work_records.items()))
+            semantic_data["schema_version"] = 2
+            if run_pair_tokens:
+                semantic_data["relation_pair_cursor"] = run_pair_tokens[-1]
             report["relations"] = {**relation_summary, "items": relation_results}
 
         return {"semantic_data": semantic_data, "report": report}

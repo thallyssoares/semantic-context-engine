@@ -12,3 +12,5 @@ def test_synthetic_vertical_demo(tmp_path):
     assert result["human_override_precedence"] == "Receita diária revisada pelo time."
     assert result["forbidden_served"] is False
     assert result["instruction_block_attached"] is True
+    assert result["profile_status"] == "complete"
+    assert result["approved_profile_slices"] == ["preco", "ruptura"]

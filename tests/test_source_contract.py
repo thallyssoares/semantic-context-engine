@@ -28,7 +28,12 @@ def test_source_protocol_exposes_conservative_capabilities_and_dialect():
         assert isinstance(source, Source)
         assert source.dialect == "duckdb"
         assert source.capabilities == SourceCapabilities(
-            ddl=True, grain_aggregate=True, relationship_aggregate=True
+            ddl=True,
+            grain_aggregate=True,
+            relationship_aggregate=True,
+            semistructured_profile=True,
+            hierarchy_aggregate=True,
+            relationship_key_transforms=True,
         )
         assert isinstance(source, GrainAggregateSource)
         assert isinstance(source, RelationshipAggregateSource)

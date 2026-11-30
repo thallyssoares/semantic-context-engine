@@ -4,7 +4,7 @@ from typing import Any, Callable, Dict, List, Set
 
 from semantic_context_engine.registry import Registry
 from semantic_context_engine.sources.base import Source
-from semantic_context_engine.models import ObjectSnapshot
+from semantic_context_engine.models import ObjectSnapshot, VariantKey
 
 from semantic_context_engine.normalization import normalize_object_metadata
 from semantic_context_engine.errors import SourceError, StorageError, safe_error_label
@@ -180,6 +180,57 @@ class StructuralCompiler:
                 obj = normalize_object_metadata(
                     raw, dialect=getattr(self.source, "dialect", "generic")
                 )
+                # Opt-in JSON evidence is folded into the structural variant
+                # contract before diffing so a new approved key/type invalidates
+                # dependent semantic work. Only key/type/slice metadata survives.
+                policies = raw.get("json_profiles", [])
+                profile_reader = getattr(self.source, "profile_json_keys", None)
+                if policies and callable(profile_reader):
+                    observed = []
+                    for profile_index in range(len(policies)):
+                        profile = profile_reader(key, profile_index=profile_index)
+                        for slice_item in profile.get("slices", []):
+                            for key_item in slice_item.get("keys", []):
+                                observed.append(
+                                    {
+                                        "column": profile["column"],
+                                        "discriminator": f"{profile['discriminator']}={slice_item['value']}",
+                                        "key": key_item["key"],
+                                        "value_type": key_item["value_type"],
+                                        "rows": slice_item["rows"],
+                                        "present": key_item["present"],
+                                        "status": profile["status"],
+                                    }
+                                )
+                    observed.sort(
+                        key=lambda item: (
+                            item["column"],
+                            item["discriminator"],
+                            item["key"],
+                            item["value_type"],
+                        )
+                    )
+                    obj.variant_keys = [VariantKey(**item) for item in observed]
+                    from semantic_context_engine.normalization import compute_fingerprint
+
+                    obj.fingerprint = compute_fingerprint(
+                        fqn=obj.fqn,
+                        object_type=obj.object_type,
+                        description=obj.description,
+                        hint=obj.hint,
+                        table_comment=obj.table_comment,
+                        columns={
+                            name: {
+                                "data_type": col.data_type,
+                                "nullable": col.nullable,
+                                "comment": col.comment,
+                            }
+                            for name, col in obj.columns.items()
+                        },
+                        ddl_canonical=obj.ddl_canonical,
+                        variant_keys=observed,
+                        declared_constraints=obj.declared_constraints,
+                    )
                 snapshots_objects[key] = obj
                 if obj.ddl_error:
                     ddl_unavailable.append({"key": key, "error": "ddl_unavailable"})

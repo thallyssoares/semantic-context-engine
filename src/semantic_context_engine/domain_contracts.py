@@ -20,6 +20,9 @@ class SourceCapabilitiesContract(BaseModel):
     ddl: bool = False
     grain_aggregate: bool = False
     relationship_aggregate: bool = False
+    semistructured_profile: bool = False
+    hierarchy_aggregate: bool = False
+    relationship_key_transforms: bool = False
 
 
 class SyncReportContract(BaseModel):
@@ -99,6 +102,30 @@ class AllowlistedObjectContract(BaseModel):
     fqn: StrictStr
     description: StrictStr | None = None
     hint: StrictStr | None = None
+    json_profiles: list["JsonProfilePolicyContract"] = Field(default_factory=list, max_length=4)
+    discriminator_profiles: list["DiscriminatorProfilePolicyContract"] = Field(
+        default_factory=list, max_length=8
+    )
+    hierarchy_columns: list[StrictStr] = Field(default_factory=list, max_length=32)
+
+
+class DiscriminatorProfilePolicyContract(BaseModel):
+    """Opt-in approved scalar slices for aggregate coverage and grain evidence."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    column: StrictStr
+    approved_values: list[StrictStr] = Field(min_length=1, max_length=16)
+
+
+class JsonProfilePolicyContract(BaseModel):
+    """Opt-in, bounded JSON-key profiling policy for one object."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    column: StrictStr
+    discriminator_column: StrictStr
+    approved_values: list[StrictStr] = Field(min_length=1, max_length=16)
+    max_keys: StrictInt = Field(default=64, ge=1, le=256)
+    max_depth: StrictInt = Field(default=1, ge=1, le=4)
 
 
 class SourceConfigContract(BaseModel):
@@ -111,6 +138,9 @@ class SourceConfigContract(BaseModel):
 class EnrichmentConfigContract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     query_budget_per_object: StrictInt = Field(default=2, ge=0)
+    hierarchy_query_budget_per_object: StrictInt = Field(default=0, ge=0, le=64)
+    formula_query_budget_per_object: StrictInt = Field(default=4, ge=0, le=64)
+    discriminator_query_budget_per_object: StrictInt = Field(default=0, ge=0, le=64)
 
 
 class RelationsConfigContract(BaseModel):
@@ -138,6 +168,9 @@ class SemanticColumnContract(BaseModel):
     description: StrictStr
     recompute_from: list[StrictStr]
     evidence: StrictStr
+    recompute_candidates: list[list[StrictStr]] = Field(default_factory=list)
+    formula_choice_status: StrictStr | None = None
+    formula_candidate_evidence: dict[str, Any] = Field(default_factory=dict)
 
 
 class SemanticEntityContract(BaseModel):
@@ -154,6 +187,9 @@ class SemanticEntityContract(BaseModel):
     status: StrictStr
     provenance: dict[str, StrictStr]
     hierarchies: list[list[StrictStr]] = Field(default_factory=list)
+    hierarchy_evidence: list[dict[str, Any]] = Field(default_factory=list)
+    formula_coverage: list[dict[str, Any]] = Field(default_factory=list)
+    discriminator_grain_evidence: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class RelationshipRecordContract(BaseModel):
@@ -170,6 +206,13 @@ class RelationshipRecordContract(BaseModel):
     served: StrictBool
     metrics: dict[str, Any] = Field(default_factory=dict)
     caution: StrictStr = ""
+    candidate_id: StrictStr | None = None
+
+
+class RelationshipWorkContract(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    signature: StrictStr
+    state: Literal["pending", "completed", "blocked", "retryable"]
 
 
 class RelationshipMetricsContract(BaseModel):
@@ -185,8 +228,10 @@ class RelationshipMetricsContract(BaseModel):
 
 class SemanticArtifactContract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    schema_version: Literal[1]
+    schema_version: Literal[1, 2]
     entities: dict[str, SemanticEntityContract]
     relationships: list[RelationshipRecordContract] = Field(default_factory=list)
     relationship_cache: dict[str, StrictStr] = Field(default_factory=dict)
+    relationship_work: dict[str, RelationshipWorkContract] = Field(default_factory=dict)
+    relation_pair_cursor: StrictStr | None = None
     semantic_pending: list[StrictStr] = Field(default_factory=list)
