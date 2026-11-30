@@ -10,7 +10,8 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "pydantic>=2.0",
-    "sqlglot>=2.0",
+    # SQLGlot 2–20 failed required parser/AST contract tests; 30.0 passes the suite.
+    "sqlglot>=30.0.0",
     "pyyaml>=6.0",
 ]
 [project.optional-dependencies]
