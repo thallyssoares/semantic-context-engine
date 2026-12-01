@@ -12,12 +12,13 @@ import sys
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Type
 
 import duckdb
 
 from semantic_context_engine import MemoryStorage, Registry, SemanticEngine, load_view
 from semantic_context_engine.config import SemanticConfig
+from semantic_context_engine.errors import ProviderPermanentError
 from semantic_context_engine.sources.duckdb import DuckDBSource
 
 try:
@@ -28,12 +29,50 @@ except ImportError:  # Running this file directly from the examples/demo directo
 
 
 def _as_structured_llm(model: Any) -> Any:
-    """Keep the core contract explicit while making the demo convenient for BaseChatModel."""
-    if model is None or model is False or callable(getattr(model, "generate", None)):
-        return model
-    from semantic_context_engine.integrations.langchain import LangChainStructuredLLM
+    """Keep the core contract explicit while making the demo convenient for BaseChatModel.
 
-    return LangChainStructuredLLM(model)
+    Strict, deterministic check order (no broad ``except`` that masks import or
+    construction errors):
+
+    1) ``None`` / ``False`` sentinel → return as‑is.
+    2) If ``langchain_core`` is installed **and** *model* is an instance of
+       ``langchain_core.language_models.chat_models.BaseChatModel`` → wrap with
+       ``LangChainStructuredLLM`` (consumer‑owned model).
+    3) Core ``StructuredLLM`` protocol (has ``.generate``) → return unchanged.
+    4) Everything else → explicit ``TypeError``.
+
+    The ``langchain_core`` import is guarded; when the extra is absent the check
+    falls through to step 3 (core protocol) or step 4 (explicit error), never
+    raising ``ImportError``.
+    """
+    if model is None or model is False:
+        return model
+
+    # 2) LangChain bridge – best‑effort, guarded import.
+    try:
+        from langchain_core.language_models.chat_models import BaseChatModel  # type: ignore
+
+        if isinstance(model, BaseChatModel):
+            from semantic_context_engine.integrations.langchain import LangChainStructuredLLM  # type: ignore
+
+            return LangChainStructuredLLM(model)
+    except ImportError:
+        # langchain_core not installed – fall through to core protocol below.
+        pass
+    except Exception as exc:
+        # Re‑raise unexpected import/build errors so they are not silently swallowed.
+        raise
+
+    # 3) Core StructuredLLM protocol (has ``.generate``, ``model_name``,
+    #    ``prompt_version``) → return unchanged.
+    if callable(getattr(model, "generate", None)):
+        return model
+
+    # 4) Incompatible object.
+    raise TypeError(
+        "Model must be None, False, a core StructuredLLM (with generate), "
+        "or a consumer‑owned LangChain BaseChatModel (LangChain extra required)."
+    )
 
 
 def _model_stats(model: Any) -> dict[str, Any] | None:
@@ -77,10 +116,10 @@ def run_live_demo(
 ) -> dict[str, Any]:
     """Compile the canonical synthetic catalog using an explicitly supplied model.
 
-    ``llm`` may be a provider-neutral SCE ``StructuredLLM`` or an already
+    ``llm`` may be a provider‑neutral SCE ``StructuredLLM`` or an already
     instantiated LangChain ``BaseChatModel``. The LangChain extra is imported
-    only when the latter is passed. Stage-specific instances override the
-    shared ``llm``. ``sample_transform`` is applied before opted-in samples
+    only when the latter is passed. Stage‑specific instances override the
+    shared ``llm``. ``sample_transform`` is applied before opted‑in samples
     enter the model context. No model is created or invoked until this function
     is called.
     """
