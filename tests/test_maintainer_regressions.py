@@ -310,6 +310,23 @@ def test_reused_metrics_refresh_guidance_for_semantics_and_human_overrides(tmp_p
         expected_override_revision=registry.override_revision(),
     )
     tool = RuntimeView(registry.storage, registry.namespace).as_tool()
+    stale_after_grain_change = tool(["fact", "stores"])["data"]["cruzamentos_entre_eles"]
+    stale_after_grain_change = next(
+        item
+        for item in stale_after_grain_change
+        if {item["origem"], item["destino"]} == {"fact", "stores"}
+    )
+    changed_grain_guidance = {
+        item["column"]: item for item in stale_after_grain_change["orientacao_medidas"]
+    }
+    assert changed_grain_guidance["amount"]["status"] == "not_established"
+    assert changed_grain_guidance["sum_num"]["status"] == "not_established"
+    assert changed_grain_guidance["rate"]["status"] == "not_established"
+    assert stale_after_grain_change["agregar_antes"] is None
+    assert stale_after_grain_change["aggregation_safety"]["status"] == "stale"
+    assert stale_after_grain_change["aggregation_safety"]["recommended_preaggregation"] is None
+    assert source.calls == 1, "runtime freshness checks must not reissue measured relationship SQL"
+
     registry.save_overrides(
         {
             "schema_version": 1,
