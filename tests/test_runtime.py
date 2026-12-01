@@ -42,7 +42,31 @@ def _published(tmp_path):
 def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
     cfg, registry = _published(tmp_path)
     semantic = registry.load_semantic()
-    semantic["entities"]["vendas_diarias"]["hierarchies"] = [["REGIAO", "LOJA_ID"]]
+    semantic["entities"]["vendas_diarias"]["hierarchies"] = [
+        ["DATA", "LOJA_ID"],
+        ["DATA", "RECEITA"],
+        ["DATA", "ABSENT"],
+    ]
+    semantic["entities"]["vendas_diarias"]["hierarchy_evidence"] = [
+        {
+            "parent": "DATA",
+            "child": "LOJA_ID",
+            "status": "verified",
+            "rows": 2,
+            "child_groups": 2,
+            "parent_values": 2,
+            "violating_child_groups": 0,
+        },
+        {
+            "parent": "DATA",
+            "child": "RECEITA",
+            "status": "unverified",
+            "rows": 2,
+            "child_groups": 2,
+            "parent_values": 2,
+            "violating_child_groups": 0,
+        },
+    ]
     semantic["relationships"] = [
         {
             "id": f"r{i}",
@@ -58,6 +82,21 @@ def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
                 "source_match_rate": 0.99,
                 "target_match_rate": 0.98,
             },
+            "aggregation_safety": {"status": "not_established"},
+            "measure_guidance": [
+                {
+                    "object": "vendas_diarias",
+                    "column": "RECEITA",
+                    "status": "conditional",
+                    "treatment": "sum_only_after_confirming_target_grain_and_join_keys",
+                },
+                {
+                    "object": "lojas",
+                    "column": "REGIAO",
+                    "status": "not_established",
+                    "treatment": "do_not_sum",
+                },
+            ],
             "served": True,
         }
         for i in range(3)
@@ -78,6 +117,21 @@ def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
                     "source_match_rate": 0.99,
                     "target_match_rate": 0.98,
                 },
+                "aggregation_safety": {"status": "not_established"},
+                "measure_guidance": [
+                    {
+                        "object": "vendas_diarias",
+                        "column": "RECEITA",
+                        "status": "conditional",
+                        "treatment": "sum_only_after_confirming_target_grain_and_join_keys",
+                    },
+                    {
+                        "object": "metas_mensais",
+                        "column": "META_RECEITA",
+                        "status": "not_established",
+                        "treatment": "preaggregate_separately_or_do_not_sum_after_join",
+                    },
+                ],
                 "served": True,
             }
             for i, (verdict, fanout) in enumerate(
@@ -149,12 +203,21 @@ def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
     sales = response["objetos"][0]
     assert sales["grao"] == ["DATA", "LOJA_ID"]
     assert sales["colunas"][0]["descricao"] == "Receita líquida"
-    assert sales["hierarquias"] == [["REGIAO", "LOJA_ID"]]
+    assert sales["hierarquias"] == [["DATA", "LOJA_ID"]]
+    assert sales["hierarchy_details"][0]["status"] == "verified"
+    assert sales["hierarchy_details"][0]["edges"][0]["parent_values"] == 2
+    assert all("ABSENT" not in path and "RECEITA" not in path for path in sales["hierarquias"])
     assert len(response["cruzamentos_entre_eles"]) == 1
     assert response["cruzamentos_entre_eles"][0]["tipo"] == "forbidden"
     assert response["cruzamentos_entre_eles"][0]["veredito"] == "forbidden"
     assert response["cruzamentos_entre_eles"][0]["servida"] is False
     assert response["cruzamentos_entre_eles"][0]["cuidado"] == "Agregue antes da junção."
+    outside_relation = next(
+        rel for rel in response["cruzamentos_com_outros"] if rel["com"] == "metas_mensais"
+    )
+    assert outside_relation["aggregation_safety"]["status"] == "not_established"
+    assert outside_relation["orientacao_medidas"] == []
+    assert outside_relation["orientacao_medidas_status"] == "unverified"
     assert len(response["cruzamentos_com_outros"]) == 2
     assert [r["fanout"] for r in response["cruzamentos_com_outros"]] == [1, 3]
     assert len(response["override_conflicts"]) == 4
@@ -495,8 +558,25 @@ def test_runtime_emits_only_supported_ratio_of_sums_formula():
     )
     detail = engine.load_view().as_tool()(["metrics"], columns=["RATE"])["data"]
     formula = detail["objetos"][0]["taxas_nunca_somar"][0]
-    assert formula["formula"] == "SUM(NUM) / SUM(DEN)"
+    assert formula["formula"] == "SUM(NUM) / NULLIF(SUM(DEN), 0)"
     assert formula["formula_status"] == "schema_valid_unverified"
+    import duckdb
+
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.execute("CREATE TABLE ratio_input(NUM DOUBLE, DEN DOUBLE)")
+        connection.execute("INSERT INTO ratio_input VALUES (10, 0), (NULL, NULL)")
+        assert (
+            connection.execute(f"SELECT {formula['formula']} FROM ratio_input").fetchone()[0]
+            is None
+        )
+        connection.execute("DELETE FROM ratio_input")
+        connection.execute("INSERT INTO ratio_input VALUES (10, 2)")
+        assert (
+            connection.execute(f"SELECT {formula['formula']} FROM ratio_input").fetchone()[0] == 5
+        )
+    finally:
+        connection.close()
 
     # A malformed human rate formula must not fall back to an inherited LLM
     # formula or expose a partial formula as if it had been approved.

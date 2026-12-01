@@ -86,6 +86,50 @@ class SemanticConfig:
         if isinstance(query_budget, bool) or not isinstance(query_budget, int) or query_budget < 0:
             raise ValueError("enrichment.query_budget_per_object must be a non-negative integer")
         self.enrichment_query_budget = query_budget
+        hierarchy_budget = enrichment_cfg.get("hierarchy_query_budget_per_object", 0)
+        if (
+            isinstance(hierarchy_budget, bool)
+            or not isinstance(hierarchy_budget, int)
+            or not 0 <= hierarchy_budget <= 64
+        ):
+            raise ValueError(
+                "enrichment.hierarchy_query_budget_per_object must be an integer from 0 to 64"
+            )
+        self.hierarchy_query_budget = hierarchy_budget
+        formula_budget = enrichment_cfg.get("formula_query_budget_per_object", 4)
+        if (
+            isinstance(formula_budget, bool)
+            or not isinstance(formula_budget, int)
+            or not 0 <= formula_budget <= 64
+        ):
+            raise ValueError(
+                "enrichment.formula_query_budget_per_object must be an integer from 0 to 64"
+            )
+        self.formula_query_budget = formula_budget
+        discriminator_budget = enrichment_cfg.get("discriminator_query_budget_per_object", 0)
+        if (
+            isinstance(discriminator_budget, bool)
+            or not isinstance(discriminator_budget, int)
+            or not 0 <= discriminator_budget <= 64
+        ):
+            raise ValueError(
+                "enrichment.discriminator_query_budget_per_object must be an integer from 0 to 64"
+            )
+        self.discriminator_query_budget = discriminator_budget
+        self.sampling = enrichment_cfg.get("sampling", {})
+        if not isinstance(self.sampling, dict):
+            raise ValueError("enrichment.sampling must be a mapping")
+        self.sampling_enabled = self.sampling.get("enabled", False)
+        self.sampling_mode = self.sampling.get("mode", "rows")
+        self.sampling_max_rows = self.sampling.get("max_rows_per_object", 5)
+        self.sampling_max_values = self.sampling.get("max_values_per_column", 5)
+        self.sampling_max_payload_bytes = self.sampling.get("max_payload_bytes", 8192)
+        self.sampling_max_value_bytes = self.sampling.get("max_value_bytes", 256)
+        self.sampling_max_queries = self.sampling.get("max_queries_per_run", 0)
+        self.sampling_allowed_columns = self.sampling.get("allowed_columns", {})
+        self.profiling = enrichment_cfg.get("profiling", {})
+        if not isinstance(self.profiling, dict):
+            raise ValueError("enrichment.profiling must be a mapping")
         relations_cfg = raw.get("relations", {})
         if not isinstance(relations_cfg, dict):
             raise ValueError("Configuration relations must be a mapping")

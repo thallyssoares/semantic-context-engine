@@ -56,17 +56,37 @@ class ColumnMeta:
 
 # VariantKey: para perfil VARIANT opt-in
 class VariantKey:
-    __slots__ = ("column", "discriminator", "key", "value_type")
+    __slots__ = ("column", "discriminator", "key", "value_type", "rows", "present", "status")
 
-    def __init__(self, column: str, discriminator: str, key: str, value_type: str):
+    def __init__(
+        self,
+        column: str,
+        discriminator: str,
+        key: str,
+        value_type: str,
+        rows: int | None = None,
+        present: int | None = None,
+        status: str = "complete",
+    ):
         self.column = column
         self.discriminator = discriminator
         self.key = key
         self.value_type = value_type
+        self.rows = rows
+        self.present = present
+        self.status = status
 
     def __getitem__(self, name: str) -> str:
         """Keep the historical mapping-style read access for variant metadata."""
-        if name not in {"column", "discriminator", "key", "value_type"}:
+        if name not in {
+            "column",
+            "discriminator",
+            "key",
+            "value_type",
+            "rows",
+            "present",
+            "status",
+        }:
             raise KeyError(name)
         return getattr(self, name)
 
@@ -78,10 +98,23 @@ class VariantKey:
             and self.discriminator == other.discriminator
             and self.key == other.key
             and self.value_type == other.value_type
+            and self.rows == other.rows
+            and self.present == other.present
+            and self.status == other.status
         )
 
     def __hash__(self):
-        return hash((self.column, self.discriminator, self.key, self.value_type))
+        return hash(
+            (
+                self.column,
+                self.discriminator,
+                self.key,
+                self.value_type,
+                self.rows,
+                self.present,
+                self.status,
+            )
+        )
 
     def __repr__(self):
         return f"VariantKey({self.column!r}, {self.discriminator!r})"

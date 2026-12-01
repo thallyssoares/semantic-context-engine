@@ -13,6 +13,48 @@ from typing import Any
 from semantic_context_engine.registry import Registry
 from semantic_context_engine.errors import safe_error_label
 from semantic_context_engine.models import StructuralSnapshot
+from semantic_context_engine.relations import measure_guidance_signature
+
+
+def _verified_hierarchy_details(paths, evidence, valid_columns: set[str]) -> list[dict[str, Any]]:
+    """Keep runtime paths only when every edge has non-vacuous verified evidence."""
+    if not isinstance(paths, list) or not isinstance(evidence, list):
+        return []
+    details = []
+    for path in paths:
+        if (
+            not isinstance(path, list)
+            or len(path) < 2
+            or any(not isinstance(node, str) or node not in valid_columns for node in path)
+            or len(set(path)) != len(path)
+        ):
+            continue
+        edges: list[dict[str, Any]] = []
+        for parent, child in zip(path, path[1:]):
+            matches = [
+                row
+                for row in evidence
+                if isinstance(row, dict)
+                and row.get("parent") == parent
+                and row.get("child") == child
+            ]
+            if not matches or any(
+                row.get("status") != "verified"
+                or not isinstance(row.get("rows"), int)
+                or row.get("rows", 0) <= 0
+                or not isinstance(row.get("child_groups"), int)
+                or row.get("child_groups", 0) <= 1
+                or not isinstance(row.get("parent_values"), int)
+                or row.get("parent_values", 0) <= 1
+                or row.get("violating_child_groups", 0) != 0
+                for row in matches
+            ):
+                edges = []
+                break
+            edges.extend(dict(row) for row in matches)
+        if edges:
+            details.append({"path": list(path), "status": "verified", "edges": edges})
+    return details
 
 
 def _synchronized(method):
@@ -312,7 +354,15 @@ class RuntimeView:
                     if valid_refs and valid_aggregation:
                         merged["recalcular_de"] = list(refs)
                         if expression:
-                            merged["formula"] = expression
+                            if aggregation == "ratio_of_sums" and match is not None:
+                                # Keep the executable ratio-of-sums contract
+                                # safe for an empty/zero denominator. SQL
+                                # NULLIF is standard on the supported dialects.
+                                merged["formula"] = (
+                                    f"SUM({match.group(1)}) / NULLIF(SUM({match.group(2)}), 0)"
+                                )
+                            else:
+                                merged["formula"] = expression
                         if aggregation:
                             merged["agregacao"] = aggregation
                         merged["formula_status"] = "schema_valid_unverified"
@@ -326,6 +376,10 @@ class RuntimeView:
                             }
                         )
                         # Do not serve an unsafe formula inherited from either layer.
+                if sm.get("recompute_candidates"):
+                    merged["formula_candidates"] = sm["recompute_candidates"]
+                    merged["formula_choice_status"] = sm.get("formula_choice_status", "unverified")
+                    merged["formula_candidate_evidence"] = sm.get("formula_candidate_evidence", {})
                 if columns is not None and name in requested:
                     merged["descricao"] = co.get(
                         "description", sm.get("description", meta.comment or "")
@@ -362,7 +416,27 @@ class RuntimeView:
                 for c in columns_out
                 if c.get("papel") == "non_additive_measure" and c.get("recalcular_de")
             ]
-            out["hierarquias"] = fields.get("hierarchies", [])
+            hierarchy_evidence = fields.get("hierarchy_evidence", [])
+            hierarchy_details = _verified_hierarchy_details(
+                fields.get("hierarchies", []), hierarchy_evidence, set(obj.columns)
+            )
+            out["hierarquias"] = [item["path"] for item in hierarchy_details]
+            out["hierarchy_details"] = hierarchy_details
+            out["hierarchy_evidence"] = hierarchy_evidence
+            out["formula_coverage"] = fields.get("formula_coverage", [])
+            out["discriminator_grain_evidence"] = fields.get("discriminator_grain_evidence", [])
+            out["discriminator_evidence"] = [
+                {
+                    "column": item.column,
+                    "discriminator": item.discriminator,
+                    "key": item.key,
+                    "value_type": item.value_type,
+                    "rows": item.rows,
+                    "present": item.present,
+                    "status": item.status,
+                }
+                for item in obj.variant_keys
+            ]
             details.append(out)
 
         relations, relation_conflicts = self._relations(set(objects))
@@ -372,9 +446,15 @@ class RuntimeView:
             pair = {rel.get("source"), rel.get("target")}
             full = pair <= set(objects)
             if full:
-                within.append(self._full_relation(rel))
+                within.append(
+                    self._full_relation(rel, set(columns) if columns is not None else None)
+                )
             elif pair & set(objects):
-                outside.append(self._short_relation(rel, set(objects)))
+                outside.append(
+                    self._short_relation(
+                        rel, set(objects), set(columns) if columns is not None else None
+                    )
+                )
         outside = self._best_two_per_pair(outside)
         result = {
             "disponivel": True,
@@ -472,6 +552,50 @@ class RuntimeView:
             if not isinstance(record, dict):
                 continue
             row = dict(record)
+            stored_guidance_signature = row.get("measure_guidance_signature")
+            if isinstance(stored_guidance_signature, str):
+                expected_guidance_signature = measure_guidance_signature(
+                    row.get("source", ""),
+                    row.get("target", ""),
+                    self._semantic.get("entities", {}),
+                    self._object_overrides(),
+                )
+                if stored_guidance_signature != expected_guidance_signature:
+                    row["measure_guidance"] = []
+                    row["measure_guidance_status"] = "stale"
+                    row["caution"] = (
+                        row.get("caution", "") + "; " if row.get("caution") else ""
+                    ) + ("measure guidance is stale after semantic changes; revalidate before use")
+            elif row.get("measure_guidance"):
+                # Legacy records cannot prove which roles, formulas, or grain
+                # supported their recommendation. Fail closed instead of
+                # presenting unverifiable advice as current.
+                row["measure_guidance"] = []
+                row["measure_guidance_status"] = "unverified"
+                row["caution"] = (row.get("caution", "") + "; " if row.get("caution") else "") + (
+                    "measure guidance has no semantic basis signature; revalidate before use"
+                )
+            aggregation_signature = row.get("aggregation_guidance_signature")
+            has_aggregation_advice = bool(
+                row.get("aggregate_first")
+                or isinstance(row.get("aggregation_safety"), dict)
+                and row["aggregation_safety"].get("recommended_preaggregation")
+            )
+            expected_aggregation_signature = measure_guidance_signature(
+                row.get("source", ""),
+                row.get("target", ""),
+                self._semantic.get("entities", {}),
+                self._object_overrides(),
+            )
+            if has_aggregation_advice and aggregation_signature != expected_aggregation_signature:
+                row["aggregate_first"] = None
+                row["recommended_preaggregation"] = None
+                row["aggregation_safety"] = {
+                    "status": "stale",
+                    "recommended_preaggregation": None,
+                    "measure_specific_safety": "not_established",
+                    "reason": "semantic basis changed; refresh relationship guidance before use",
+                }
             if row.get("verdict") not in {
                 "accepted",
                 "warning_many_to_many",
@@ -547,8 +671,17 @@ class RuntimeView:
         return result, conflicts
 
     @staticmethod
-    def _full_relation(rel):
+    def _full_relation(rel, requested_columns=None):
         metrics = rel.get("metrics") if isinstance(rel.get("metrics"), dict) else {}
+        measure_guidance = rel.get("measure_guidance", [])
+        if not isinstance(measure_guidance, list):
+            measure_guidance = []
+        if requested_columns is not None:
+            measure_guidance = [
+                item
+                for item in measure_guidance
+                if isinstance(item, dict) and item.get("column") in requested_columns
+            ]
         return {
             "id": rel.get("id"),
             "tipo": rel.get("type"),
@@ -572,15 +705,27 @@ class RuntimeView:
             "origem_preservada": metrics.get("source_side_preserved"),
             "destino_preservado": metrics.get("target_side_preserved"),
             "agregar_antes": rel.get("aggregate_first"),
+            "aggregation_safety": rel.get("aggregation_safety"),
+            "orientacao_medidas": measure_guidance,
+            "orientacao_medidas_status": rel.get("measure_guidance_status", "current"),
             "cuidado": rel.get("caution"),
             "serve_para": rel.get("answers", []),
             "servida": rel.get("served", False),
         }
 
     @staticmethod
-    def _short_relation(rel, requested):
+    def _short_relation(rel, requested, requested_columns=None):
         metrics = rel.get("metrics") if isinstance(rel.get("metrics"), dict) else {}
         counterpart = rel.get("target") if rel.get("source") in requested else rel.get("source")
+        measure_guidance = rel.get("measure_guidance", [])
+        if not isinstance(measure_guidance, list):
+            measure_guidance = []
+        if requested_columns is not None:
+            measure_guidance = [
+                item
+                for item in measure_guidance
+                if isinstance(item, dict) and item.get("column") in requested_columns
+            ]
         return {
             "com": counterpart,
             "tipo": rel.get("type"),
@@ -588,6 +733,9 @@ class RuntimeView:
             "cardinalidade": metrics.get("cardinality"),
             "so_quando": rel.get("conditions", []),
             "veredito": rel.get("verdict"),
+            "aggregation_safety": rel.get("aggregation_safety"),
+            "orientacao_medidas": measure_guidance,
+            "orientacao_medidas_status": rel.get("measure_guidance_status", "current"),
             "match": metrics.get("source_match_rate"),
             "match_destino": metrics.get("target_match_rate"),
             "fanout": metrics.get("fanout"),

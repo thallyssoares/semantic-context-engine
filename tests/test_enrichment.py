@@ -9,16 +9,20 @@ from semantic_context_engine.normalization import normalize_object_metadata
 from semantic_context_engine.registry import Registry
 from semantic_context_engine.storage import LocalStorage
 from semantic_context_engine.sources.duckdb import DuckDBSource
+from semantic_context_engine.runtime import RuntimeView
 
 
-def _config(uri, objects, budget=2):
+def _config(uri, objects, budget=2, hierarchy_budget=0):
     return SemanticConfig(
         {
             "namespace": "enrichment_test",
             "source": {"type": "duckdb"},
             "objects": objects,
             "storage": {"uri": str(uri)},
-            "enrichment": {"query_budget_per_object": budget},
+            "enrichment": {
+                "query_budget_per_object": budget,
+                "hierarchy_query_budget_per_object": hierarchy_budget,
+            },
         }
     )
 
@@ -74,6 +78,115 @@ def test_three_stage_enrichment_grain_correction_and_readback(tmp_path):
         again = engine.sync(publish=True, enrich=True)
         assert again["status"] == "no_changes", again
         assert llm.calls == completed_calls, "unchanged objects must not call the LLM"
+    finally:
+        conn.close()
+
+
+def test_explicit_recompile_reenriches_unchanged_objects_only_when_requested(tmp_path):
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE orders(order_id INTEGER, amount DOUBLE)")
+        objects = [{"key": "orders", "fqn": "main.orders"}]
+        llm = DeterministicFakeLLM()
+        cfg = _config(tmp_path, objects, budget=0)
+        registry = Registry(LocalStorage(str(tmp_path)), cfg.namespace)
+        engine = SemanticEngine(cfg, registry=registry, source=DuckDBSource(conn, objects), llm=llm)
+
+        first = engine.sync(publish=True, enrich=True)
+        calls_after_first = list(llm.calls)
+        ordinary = engine.sync(publish=True, enrich=True)
+        assert ordinary["status"] == "no_changes"
+        assert llm.calls == calls_after_first
+
+        recompiled = engine.sync(publish=True, recompile=True)
+        assert recompiled["status"] == "published", recompiled
+        assert recompiled["enrichment"]["recompiled"] is True
+        assert recompiled["enrichment"]["enriched"] == ["orders"]
+        assert llm.calls[len(calls_after_first) :] == ["taxonomy", "families", "synthesis"]
+        assert registry.load_active().version != first["candidate"]
+    finally:
+        conn.close()
+
+
+def test_explicit_recompile_invalidates_changed_hierarchy_evidence_and_runtime_chain(tmp_path):
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE store_dim(region VARCHAR, city VARCHAR, store_id INTEGER)")
+        conn.execute(
+            "INSERT INTO store_dim VALUES "
+            "('north','A',1),('north','A',2),('north','C',3),('south','B',4)"
+        )
+        objects = [
+            {
+                "key": "store_dim",
+                "fqn": "main.store_dim",
+                "hierarchy_columns": ["region", "city", "store_id"],
+            }
+        ]
+        columns = [
+            {
+                "name": name,
+                "family": "location",
+                "role": "id" if name == "store_id" else "dimension",
+                "description": "",
+                "recompute_from": [],
+                "evidence": "synthetic approved fixture",
+            }
+            for name in ("region", "city", "store_id")
+        ]
+        llm = DeterministicFakeLLM(
+            {
+                "families": {"columns": columns},
+                "synthesis": {"grain": ["store_id"], "time_column": None, "limitations": []},
+            }
+        )
+        cfg = _config(tmp_path, objects, budget=0, hierarchy_budget=6)
+        registry = Registry(LocalStorage(str(tmp_path)), cfg.namespace)
+        engine = SemanticEngine(cfg, registry=registry, source=DuckDBSource(conn, objects), llm=llm)
+        first = engine.sync(publish=True, enrich=True)
+        assert first["status"] == "published", first
+        initial_entity = registry.load_semantic()["entities"]["store_dim"]
+        assert ["region", "city", "store_id"] in initial_entity["hierarchies"]
+        tool = RuntimeView(LocalStorage(str(tmp_path)), cfg.namespace).as_tool()
+        first_detail = tool(["store_dim"])["data"]["objetos"][0]
+        assert ["region", "city", "store_id"] in first_detail["hierarquias"]
+        assert (
+            next(
+                item
+                for item in first_detail["hierarchy_details"]
+                if item["path"] == ["region", "city", "store_id"]
+            )["status"]
+            == "verified"
+        )
+
+        # Source data changed without a DDL/fingerprint change. Ordinary sync
+        # intentionally does not pay to refresh semantic evidence.
+        conn.execute("INSERT INTO store_dim VALUES ('south','A',5)")
+        ordinary = engine.sync(publish=True, enrich=True)
+        assert ordinary["status"] == "no_changes", ordinary
+        assert registry.load_active().version == first["candidate"]
+
+        refreshed = engine.sync(publish=True, recompile=True)
+        assert refreshed["status"] == "published", refreshed
+        updated_entity = registry.load_semantic()["entities"]["store_dim"]
+        assert ["region", "city", "store_id"] not in updated_entity["hierarchies"]
+        invalid_edge = next(
+            item
+            for item in updated_entity["hierarchy_evidence"]
+            if item["parent"] == "region" and item["child"] == "city"
+        )
+        assert invalid_edge["status"] == "failed"
+
+        updated_detail = tool(["store_dim"])["data"]["objetos"][0]
+        assert ["region", "city", "store_id"] not in updated_detail["hierarquias"]
+        assert not any(
+            item["path"] == ["region", "city", "store_id"]
+            for item in updated_detail["hierarchy_details"]
+        )
+        assert any(
+            item["parent"] == "region" and item["child"] == "city" and item["status"] == "failed"
+            for item in updated_detail["hierarchy_evidence"]
+        )
     finally:
         conn.close()
 
