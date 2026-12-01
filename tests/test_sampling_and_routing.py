@@ -131,6 +131,9 @@ def test_sampling_uses_only_explicit_columns_redacts_before_context_and_never_pe
         assert report["status"] == "published", report
         assert len(calls) == 1
         assert report["enrichment"]["sampling_queries"] == 1
+        sample_result = report["enrichment"]["sampling"]["orders"]
+        assert sample_result["status"] == "sampled", sample_result
+        assert sample_result["queries"] == 1, sample_result
         sampled_context = next(
             context["sampled_evidence_untrusted"]
             for _, context in llm.contexts

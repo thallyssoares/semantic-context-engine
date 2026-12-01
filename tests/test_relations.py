@@ -456,6 +456,137 @@ def test_d27_reuses_unchanged_pairs_and_recomputes_on_demand_or_impact(tmp_path)
         conn.close()
 
 
+def test_v3_grain_change_invalidates_preaggregation_guidance_and_reuses_metrics(tmp_path):
+    """Changed grain removes conditional advice while retaining measured join work."""
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE sales(store_id INTEGER, sale_month DATE, revenue DOUBLE)")
+        conn.execute("INSERT INTO sales VALUES (1, '2026-01-01', 10), (2, '2026-01-01', 20)")
+        conn.execute("CREATE TABLE targets(store_id INTEGER, target_month DATE, target DOUBLE)")
+        conn.execute(
+            "INSERT INTO targets VALUES "
+            "(1, '2026-01-01', 12), (1, '2026-02-01', 14), "
+            "(2, '2026-01-01', 22), (2, '2026-02-01', 24)"
+        )
+        specs = [{"key": key, "fqn": f"main.{key}"} for key in ("sales", "targets")]
+        cfg = SemanticConfig(
+            {
+                "namespace": "grain_guidance_refresh",
+                "source": {"type": "duckdb"},
+                "objects": specs,
+                "storage": {"uri": str(tmp_path)},
+                "relations": {"query_budget_per_pair": 8},
+            }
+        )
+        source = DuckDBSource(conn, specs)
+        metric_calls = []
+        relationship_metrics = source.relationship_metrics
+        source.relationship_metrics = lambda *args, **kwargs: (
+            metric_calls.append((args, kwargs)),
+            relationship_metrics(*args, **kwargs),
+        )[1]
+
+        class GrainChangeLLM(DeterministicFakeLLM):
+            include_sales_month = False
+
+            def generate(self, stage, context, schema, *, timeout_seconds=30):
+                if stage == "synthesis":
+                    self.calls.append(stage)
+                    key = context["key"]
+                    grain = (
+                        ["store_id", "sale_month"]
+                        if key == "sales" and self.include_sales_month
+                        else ["store_id"]
+                        if key == "sales"
+                        else ["store_id", "target_month"]
+                    )
+                    return {
+                        "grain": grain,
+                        "time_column": "sale_month" if key == "sales" else "target_month",
+                        "limitations": [],
+                    }
+                return super().generate(stage, context, schema, timeout_seconds=timeout_seconds)
+
+        llm = GrainChangeLLM()
+        registry = Registry(LocalStorage(str(tmp_path)), cfg.namespace)
+        engine = SemanticEngine(cfg, registry=registry, source=source, llm=llm)
+        first = engine.sync(publish=True, enrich=True, relations=True)
+        assert first["status"] == "published", first
+        initial_semantic = registry.load_semantic()
+        assert initial_semantic["entities"]["sales"]["grain"] == ["store_id"]
+        assert initial_semantic["entities"]["sales"]["grain_check"]["status"] == "verified"
+        assert initial_semantic["entities"]["targets"]["grain"] == [
+            "store_id",
+            "target_month",
+        ]
+        assert initial_semantic["entities"]["targets"]["grain_check"]["status"] == "verified"
+        initial = next(
+            row
+            for row in initial_semantic["relationships"]
+            if {row["source"], row["target"]} == {"sales", "targets"}
+            and row.get("type") == "join"
+            and row.get("source_keys") == ["store_id"]
+            and row.get("target_keys") == ["store_id"]
+        )
+        assert "aggregation_safety" in initial, initial
+        initial_advice = initial["aggregation_safety"]["recommended_preaggregation"]
+        assert initial_advice["side"] == "targets", initial
+        assert initial["aggregate_first"] == "targets"
+        initial_metric_call_count = len(metric_calls)
+        assert initial_metric_call_count >= 1
+
+        tool = engine.load_view(ttl_seconds=600).as_tool()
+        before_runtime = tool(["sales", "targets"])
+        before_relation = next(
+            row
+            for row in before_runtime["data"]["cruzamentos_entre_eles"]
+            if row["tipo"] == "join"
+            and row["chaves_origem"] == ["store_id"]
+            and row["chaves_destino"] == ["store_id"]
+        )
+        assert before_relation["agregar_antes"] == "targets", before_relation
+
+        # Both grains remain verified, but adding sale_month means the target
+        # pre-aggregation proposal no longer matches the current source grain.
+        llm.include_sales_month = True
+        changed = engine.sync(publish=True, enrich=True, relations=True, recompile=True)
+        assert changed["status"] in {"published", "no_changes"}, changed
+        assert changed["relations"]["aggregate_queries"] == 0, changed["relations"]
+        assert changed["relations"]["pairs_carried"] >= 1, changed["relations"]
+        assert len(metric_calls) == initial_metric_call_count, metric_calls
+
+        refreshed = next(
+            row
+            for row in registry.load_semantic()["relationships"]
+            if {row["source"], row["target"]} == {"sales", "targets"}
+            and row.get("type") == "join"
+            and row.get("source_keys") == ["store_id"]
+            and row.get("target_keys") == ["store_id"]
+        )
+        refreshed_entities = registry.load_semantic()["entities"]
+        assert refreshed_entities["sales"]["grain"] == ["store_id", "sale_month"]
+        assert refreshed_entities["sales"]["grain_check"]["status"] == "verified"
+        assert refreshed["metrics"] == initial["metrics"]
+        assert refreshed["aggregate_first"] is None
+        assert refreshed["aggregation_safety"]["recommended_preaggregation"] is None
+        assert refreshed["aggregation_safety"]["status"] == "stale"
+
+        after_runtime = tool(["sales", "targets"])
+        after_relation = next(
+            row
+            for row in after_runtime["data"]["cruzamentos_entre_eles"]
+            if row["tipo"] == "join"
+            and row["chaves_origem"] == ["store_id"]
+            and row["chaves_destino"] == ["store_id"]
+        )
+        assert after_relation["agregar_antes"] is None, after_relation
+        assert after_relation["aggregation_safety"]["recommended_preaggregation"] is None
+        assert after_relation["aggregation_safety"]["status"] == "stale"
+        assert len(metric_calls) == initial_metric_call_count, metric_calls
+    finally:
+        conn.close()
+
+
 def test_d27_llm_failure_keeps_active_snapshot_and_human_override(tmp_path):
     conn = duckdb.connect(":memory:")
     try:

@@ -153,6 +153,39 @@ def _create_reference_data(connection):
     )
 
 
+def _reference_objects():
+    """Return the canonical synthetic catalog allowlist and profiling policy."""
+    return [
+        {
+            "key": "sales",
+            "fqn": "main.sales",
+            "discriminator_profiles": [{"column": "channel", "approved_values": ["web", "store"]}],
+        },
+        {
+            "key": "stores",
+            "fqn": "main.stores",
+            "hierarchy_columns": ["region", "city", "store_id"],
+        },
+        {"key": "monthly_targets", "fqn": "main.monthly_targets"},
+        {
+            "key": "events",
+            "fqn": "main.events",
+            "discriminator_profiles": [
+                {"column": "event_type", "approved_values": ["ruptura", "preco"]}
+            ],
+            "json_profiles": [
+                {
+                    "column": "payload",
+                    "discriminator_column": "event_type",
+                    "approved_values": ["ruptura", "preco"],
+                    "max_keys": 8,
+                    "max_depth": 2,
+                }
+            ],
+        },
+    ]
+
+
 def run_demo(storage_root: str | None = None) -> dict:
     holder = tempfile.TemporaryDirectory(prefix="sce-vertical-") if storage_root is None else None
     root = Path(storage_root or holder.name).resolve()
@@ -187,35 +220,7 @@ def run_demo(storage_root: str | None = None) -> dict:
     ).fetchone()[0]
     assert event_gold == 4, event_gold
 
-    objects = [
-        {
-            "key": "sales",
-            "fqn": "main.sales",
-            "discriminator_profiles": [{"column": "channel", "approved_values": ["web", "store"]}],
-        },
-        {
-            "key": "stores",
-            "fqn": "main.stores",
-            "hierarchy_columns": ["region", "city", "store_id"],
-        },
-        {"key": "monthly_targets", "fqn": "main.monthly_targets"},
-        {
-            "key": "events",
-            "fqn": "main.events",
-            "discriminator_profiles": [
-                {"column": "event_type", "approved_values": ["ruptura", "preco"]}
-            ],
-            "json_profiles": [
-                {
-                    "column": "payload",
-                    "discriminator_column": "event_type",
-                    "approved_values": ["ruptura", "preco"],
-                    "max_keys": 8,
-                    "max_depth": 2,
-                }
-            ],
-        },
-    ]
+    objects = _reference_objects()
     config = SemanticConfig(
         {
             "namespace": "vertical_demo",

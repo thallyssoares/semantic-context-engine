@@ -53,6 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/consumer-core" "$RUNNER_TEMP/consumer-wheel" "$RUNNER_TEMP/consumer-sdist"
+          mkdir -p "$RUNNER_TEMP/consumer-sdist/examples/demo"
           cp examples/demo/run_vertical.py "$RUNNER_TEMP/consumer-core/vertical.py"
           cp examples/demo/run_vertical.py "$RUNNER_TEMP/consumer-wheel/vertical.py"
           cp examples/demo/run_vertical.py "$RUNNER_TEMP/consumer-sdist/vertical.py"
@@ -62,6 +63,8 @@ jobs:
           wheel=$(find "$RUNNER_TEMP/dist" -maxdepth 1 -name '*.whl' -print -quit)
           sdist=$(find "$RUNNER_TEMP/dist" -maxdepth 1 \( -name '*.tar.gz' -o -name '*.zip' \) -print -quit)
           test -n "$wheel" && test -n "$sdist"
+          tar -xf "$sdist" --strip-components=1 -C "$RUNNER_TEMP/consumer-sdist" \
+            --wildcards '*/examples/demo/run_live_demo.py' '*/examples/demo/run_vertical.py'
           "$RUNNER_TEMP/venv-core/bin/python" -m pip install "$wheel"
           "$RUNNER_TEMP/venv-wheel/bin/python" -m pip install "$wheel" 'duckdb>=1.0'
           "$RUNNER_TEMP/venv-sdist/bin/python" -m pip install "$sdist" 'duckdb>=1.0'
@@ -78,6 +81,7 @@ jobs:
           "$RUNNER_TEMP/venv-sdist/bin/semantic" --help
           "$RUNNER_TEMP/venv-sdist/bin/python" -c 'import duckdb, semantic_context_engine; from importlib.resources import files; p=files("semantic_context_engine").joinpath("instructions/semantic_catalog.md"); assert p.is_file() and p.read_text(encoding="utf-8").strip(); from semantic_context_engine import append_tool_instructions; assert "Use the semantic catalog tool" in append_tool_instructions("system", tool_enabled=True); c=duckdb.connect(":memory:"); c.execute("select 1").fetchone(); c.close()'
           "$RUNNER_TEMP/venv-sdist/bin/python" -I vertical.py
+          "$RUNNER_TEMP/venv-sdist/bin/python" -I examples/demo/run_live_demo.py
           python -m venv "$RUNNER_TEMP/venv-langchain"
           "$RUNNER_TEMP/venv-langchain/bin/python" -m pip install "${wheel}[langchain]"
           "$RUNNER_TEMP/venv-langchain/bin/python" -I -c 'import importlib.util, pathlib, sys; from langchain_core.language_models.chat_models import BaseChatModel; from semantic_context_engine.integrations.langchain import LangChainStructuredLLM; origin=pathlib.Path(importlib.util.find_spec("semantic_context_engine").origin); assert origin.is_relative_to(pathlib.Path(sys.prefix)), origin; assert BaseChatModel and LangChainStructuredLLM'

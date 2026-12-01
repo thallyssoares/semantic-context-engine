@@ -169,8 +169,8 @@ def test_live_sampling_smoke_requires_its_own_opt_in(record_property):
     report = engine.sync(publish=True, enrich=True, relations=False)
     assert report["status"] == "published", report
     sampling = report["enrichment"]["sampling"]["sales"]
-    assert sampling["status"] == "complete", sampling
-    assert 0 < sampling["query_count"] <= 1, sampling
+    assert sampling["status"] == "sampled", sampling
+    assert 0 < sampling["queries"] <= 1, sampling
     assert sampling["payload_bytes"] <= 1024, sampling
     record_property("provider", bridge.provider_name)
     record_property("model", bridge.model_name)
@@ -178,6 +178,6 @@ def test_live_sampling_smoke_requires_its_own_opt_in(record_property):
     record_property("token_usage", json.dumps(bridge.usage_totals, sort_keys=True))
     record_property("latency_seconds", bridge.total_duration_seconds)
     record_property("sampled_columns", "channel,revenue (synthetic rows only)")
-    record_property("sample_query_count", sampling["query_count"])
+    record_property("sample_query_count", sampling["queries"])
     record_property("schema_validation", "semantic compile published")
     connection.close()

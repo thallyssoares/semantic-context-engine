@@ -57,7 +57,7 @@ DuckDB can optionally profile JSON key paths and types to a configured depth of 
 
 DuckDB validates declared conditional candidates with a bounded typed filter DSL (`eq`, `in`, `is_null`, `not_null`). Equality and membership filters must use explicitly approved discriminator values; reports state that metrics cover filtered rows. Supported relationship key transforms are identity, date, month, and approved JSON scalar paths with type checks; arbitrary expressions and time-only joins remain unsupported. JSON-path mappings require an approved discriminator condition. Formula coverage is aggregate evidence and does not replace human definition review. The deterministic evaluation helpers include a synthetic E01–E12 pocket matrix and separate infrastructure or blocked cases from quality scores; this is not the full agent-level A/B harness or live-model evaluation.
 
-Optional profiling and sampling are separate controls. Profiling returns bounded aggregate statistics; sampling returns actual values only when `enrichment.sampling.enabled` is true and the object has an explicit per-column `allowed_columns` entry. Supported sample modes are `rows` and `distinct`. The configuration bounds rows, values per column, bytes per value/payload and query count. DuckDB's reference adapter currently enforces query and size limits; it does not expose a portable query execution timeout. Other adapters must truthfully implement the bounded source contract; the core cannot prevent a nonconforming external adapter from doing extra work internally. An optional `sample_transform(object_key, column, value)` is applied before any value enters model context. Transform output that is not a JSON scalar or exceeds limits is rejected; SCE does not truncate oversized values. Samples are treated as untrusted input, are not included in persisted semantic artifacts or reports, and are not sent to tracing by SCE. The consumer remains responsible for provider-side retention and any tracing added outside SCE.
+Optional profiling and sampling are separate controls. Profiling returns bounded aggregate statistics; sampling returns actual values only when `enrichment.sampling.enabled` is true and the object has an explicit per-column `allowed_columns` entry. Supported sample modes are `rows` and `distinct`. The configuration bounds rows, values per column, bytes per value/payload and query count. DuckDB's reference adapter currently enforces query and size limits; it does not expose a portable query execution timeout. Other adapters must truthfully implement the bounded source contract; the core cannot prevent a nonconforming external adapter from doing extra work internally. An optional `sample_transform(object_key, column, value)` is applied before any value enters model context. Transform output that is not a JSON scalar or exceeds limits is rejected; SCE does not truncate oversized values. SCE does not intentionally put sample values into persisted semantic artifacts or reports. Its persistence check rejects direct textual echoes (exact values and simple substring/token matches), but this is not a general data-loss-prevention guarantee: paraphrases, encoded values, aggregates, calculations, or other derived information may not match the textual check. Keep allowlists narrow, transform or redact sensitive values before context, and apply your provider's retention and tracing controls. SCE itself does not trace sample payloads.
 
 The relational proposal stage receives a byte-bounded projection of the current enriched artifact: entity purpose/descriptions, column descriptions/roles, families, proposed versus verified grain, time columns, formulas, verified hierarchies, discriminator evidence, limitations and relevant effective human overrides. It does not receive arbitrary raw samples. If required evidence cannot fit the configured internal projection bound, the stage fails explicitly rather than silently dropping it. Deterministic validation remains authoritative for relationship acceptance and measured metrics.
 
@@ -66,6 +66,28 @@ The relational proposal stage receives a byte-bounded projection of the current 
 - `Source` describes allowlisted objects and declares its SQL dialect and optional aggregate capabilities. DuckDB is the reference adapter. Legacy `relationship_metrics` calls represent one aggregate SQL statement. Adapters requiring multiple statements implement `relationship_metrics_counted`; it receives the remaining budget, must enforce it before execution, and returns the exact statement count. This is a cooperative adapter contract: the core checks reported counts and withholds further work when the budget is exhausted, but cannot prevent an external adapter from issuing extra statements internally or independently prove that its reported count is truthful. If execution fails after SQL starts, the adapter reports the count with `AggregateQueryExecutionError`; an unmetered failure reserves the rest of the pair budget and marks the report count unknown.
 - `StorageProtocol` uses namespace-relative keys and requires exclusive artifact creation, compare-and-swap, and locking. `LocalStorage` and in-process `MemoryStorage` implement it. `file://` and local paths select filesystem storage; `memory://` selects ephemeral storage. Other schemes fail explicitly until a backend is implemented.
 - A consumer may inject a provider-neutral `StructuredLLM`; no model SDK is required by the core. The optional `semantic-context-engine[langchain]` extra adds `LangChainStructuredLLM`, which accepts an already instantiated `langchain_core` `BaseChatModel`, calls `with_structured_output()` with SCE's Pydantic stage schema and validates the parsed response again locally. The consumer chooses and configures the provider/model, credentials, transport, timeout and retry behavior. SCE does not mutate the supplied model, execute returned tools, promise a universal network timeout, or claim to cancel a blocking synchronous request. The core retries a transient stage failure at most once (two attempts total); configure the supplied model's own retries (for example `max_retries=0` where supported) to avoid nested retries. Unsupported structured output and incomplete/invalid responses fail closed without a text-generation fallback.
+- The core intentionally accepts the `StructuredLLM` contract, not arbitrary provider objects as `SemanticEngine(llm=...)`; this avoids importing LangChain or guessing which provider API an object implements. Wrap an instantiated LangChain model explicitly with `LangChainStructuredLLM(model)`. A consumer-specific adapter can implement the same small contract:
+
+  ```python
+  class ConsumerStructuredLLM:
+      model_name = "consumer-configured-model"
+      prompt_version = "consumer-prompt-v1"
+
+      def __init__(self, generate_structured):
+          self.generate_structured = generate_structured
+
+      def generate(self, stage, context, schema, *, timeout_seconds):
+          # Call your client's structured-output API here and enforce its timeout.
+          # Return a mapping that conforms to the supplied JSON schema.
+          return self.generate_structured(
+              stage=stage,
+              context=context,
+              schema=schema,
+              timeout_seconds=timeout_seconds,
+          )
+  ```
+
+  Configure that adapter with the consumer's client before injection; the client method shown is the consumer integration point, not an SCE API.
 - Ordinary unchanged syncs reuse prior enrichment without provider calls. Source-data changes that do not alter metadata fingerprints are therefore not detected automatically. Set `recompile=True` explicitly on `SemanticEngine.sync()` to refresh object-level semantic enrichment, including grain and hierarchy evidence; set `recompute_relations=True` separately when relationship evidence also needs forced revalidation. Runtime exposes only hierarchy paths supported by verified, non-vacuous edge evidence, alongside the evidence/status details; failed or unverified chains are not served as verified paths.
 - Semantic entities record provider/model, stage prompt and bundle hash, structural input revision, profiling/sampling policy revisions, and known call/usage/latency deltas. Relationship proposal provenance is recorded separately from measured join metrics; it records its semantic input revision and available model/usage metadata. If relationship evidence is reused, the prior proposal provenance is retained and measured metrics are not queried again solely because semantic guidance changed.
 - Packaged stage prompts are versioned and passed with structural and eligible semantic evidence as untrusted input. Provider policy and consumer configuration determine how metadata is transmitted; do not send secrets or sensitive metadata without an approved provider configuration. SCE does not configure provider-side retention or external tracing.
@@ -113,6 +135,21 @@ engine = SemanticEngine(config=config, source=source, llm=LangChainStructuredLLM
 ```
 
 Use `enrichment_llm=` and `relations_llm=` to select models per stage; `llm=` remains their shared default. Pass `relations_llm=False` for deterministic-only relationship compilation. No provider is selected implicitly.
+
+### Bring your own model demo
+
+`examples/demo/run_live_demo.py` accepts an already-instantiated `llm`, or separate `enrichment_llm` and `relations_llm` objects. It uses the same canonical synthetic dataset and the real SCE sync, relation, storage, and runtime paths. The helper accepts either an SCE `StructuredLLM` or an instantiated LangChain `BaseChatModel` (which it explicitly wraps); this convenience is local to the example and does not change `SemanticEngine`'s core contract. Sampling defaults to disabled. Set `sampling_enabled=True` only when you intentionally want the approved synthetic sample columns included in model context.
+
+```python
+from langchain_openai import ChatOpenAI
+from examples.demo.run_live_demo import run_live_demo
+
+model = ChatOpenAI(model="your-chosen-model", temperature=0, max_retries=0)
+result = run_live_demo(llm=model, sampling_enabled=False)
+print(result)
+```
+
+The provider/model, credentials, and transport settings belong to the caller. Calling the helper with a live model makes provider requests; importing it does not. Running the script directly uses a deterministic synthetic fake and makes no live requests. The returned summary includes publication/runtime status, relationship outcomes, target-join comparison, sampling query/byte counts, and known per-stage calls, tokens, latency, and retries; unavailable provider metadata remains empty or `unknown`. Sampling is off by default; when intentionally enabled, use the `sample_transform` argument to redact or transform values before they reach the supplied model.
 
 
 ### Engine import migration
