@@ -66,7 +66,7 @@ jobs:
           "$RUNNER_TEMP/venv-wheel/bin/python" -m pip install "$wheel" 'duckdb>=1.0'
           "$RUNNER_TEMP/venv-sdist/bin/python" -m pip install "$sdist" 'duckdb>=1.0'
           cd "$RUNNER_TEMP/consumer-core"
-          "$RUNNER_TEMP/venv-core/bin/python" -I -c 'import importlib.util, pathlib, sys; s=importlib.util.find_spec("semantic_context_engine"); assert pathlib.Path(s.origin).is_relative_to(pathlib.Path(sys.prefix)), s.origin; assert importlib.util.find_spec("duckdb") is None; assert importlib.util.find_spec("openai") is None; from importlib.resources import files; assert files("semantic_context_engine").joinpath("instructions/semantic_catalog.md").is_file(); from semantic_context_engine import MemoryStorage, load_view; assert load_view(MemoryStorage(), "core_smoke").as_tool()["status"] == "unavailable"'
+          "$RUNNER_TEMP/venv-core/bin/python" -I -c 'import importlib.util, pathlib, sys; s=importlib.util.find_spec("semantic_context_engine"); assert pathlib.Path(s.origin).is_relative_to(pathlib.Path(sys.prefix)), s.origin; assert importlib.util.find_spec("duckdb") is None; assert importlib.util.find_spec("openai") is None; from importlib.resources import files; assert files("semantic_context_engine").joinpath("instructions/semantic_catalog.md").is_file(); from semantic_context_engine import MemoryStorage, load_view; assert load_view(MemoryStorage(), "core_smoke").as_tool()()["status"] == "unavailable"'
           "$RUNNER_TEMP/venv-core/bin/semantic" --help
           cd "$RUNNER_TEMP/consumer-wheel"
           "$RUNNER_TEMP/venv-wheel/bin/python" -I -c 'import importlib.util, pathlib, sys; s=importlib.util.find_spec("semantic_context_engine"); assert pathlib.Path(s.origin).is_relative_to(pathlib.Path(sys.prefix)), s.origin'
