@@ -216,14 +216,8 @@ def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
         rel for rel in response["cruzamentos_com_outros"] if rel["com"] == "metas_mensais"
     )
     assert outside_relation["aggregation_safety"]["status"] == "not_established"
-    assert outside_relation["orientacao_medidas"] == [
-        {
-            "object": "vendas_diarias",
-            "column": "RECEITA",
-            "status": "conditional",
-            "treatment": "sum_only_after_confirming_target_grain_and_join_keys",
-        }
-    ]
+    assert outside_relation["orientacao_medidas"] == []
+    assert outside_relation["orientacao_medidas_status"] == "unverified"
     assert len(response["cruzamentos_com_outros"]) == 2
     assert [r["fanout"] for r in response["cruzamentos_com_outros"]] == [1, 3]
     assert len(response["override_conflicts"]) == 4

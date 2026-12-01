@@ -1,16 +1,17 @@
 """Mocked transport tests for the optional OpenAI structured-output adapter."""
 
 import json
+import os
 from types import SimpleNamespace
-
 import pytest
-
 from semantic_context_engine.enrichment import _generate
 from semantic_context_engine.enrichment import enrich_object
 from semantic_context_engine.errors import ProviderError, safe_error_label
 from semantic_context_engine.openai_adapter import OpenAIStructuredLLM
 from semantic_context_engine.normalization import normalize_object_metadata
 from semantic_context_engine.sources.duckdb import DuckDBSource
+
+_LIVE_SMOKE_OPT_IN = "SCE_RUN_OPENAI_LIVE_SMOKE"
 
 
 class _MockResponses:
@@ -53,6 +54,7 @@ def test_openai_adapter_uses_no_tools_strict_schema_timeout_and_usage():
     assert client.options == [{"timeout": 30, "max_retries": 0}]
     call = client.responses.calls[0]
     assert call["model"] == "test-model"
+    assert call["store"] is False
     assert "untrusted quoted data" in call["instructions"]
     assert json.loads(call["input"]) == {"key": "synthetic", "columns": {"id": {}}}
     assert "tools" not in call
@@ -85,6 +87,25 @@ def test_openai_adapter_retries_transient_transport_once_and_sanitizes_failure()
         _generate(llm, "taxonomy", {})
     assert "private marker" not in str(exc.value)
     assert llm.request_count == 2 and llm.retry_count == 1
+
+
+def test_openai_adapter_rejects_incomplete_response_without_retry_and_keeps_usage():
+    client = _MockClient(
+        [
+            SimpleNamespace(
+                status="incomplete",
+                incomplete_details=SimpleNamespace(reason="max_output_tokens"),
+                output_text='{"description":"partial"}',
+                usage=SimpleNamespace(input_tokens=5, output_tokens=2, total_tokens=7),
+            )
+        ]
+    )
+    llm = OpenAIStructuredLLM("test-model", client=client)
+    with pytest.raises(ProviderError, match="incomplete structured response"):
+        _generate(llm, "taxonomy", {})
+    assert llm.request_count == 1 and llm.retry_count == 0
+    assert llm.last_response_status == "incomplete"
+    assert llm.last_usage == {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}
 
 
 def test_openai_adapter_runs_through_real_enrichment_stages_with_mock_transport():
@@ -126,9 +147,7 @@ def test_openai_adapter_runs_through_real_enrichment_stages_with_mock_transport(
             ]
         )
         adapter = OpenAIStructuredLLM("mock-model", client=client)
-
         entity = enrich_object(source, structural, adapter, query_budget=0)
-
         assert entity.description == "Orders"
         assert adapter.request_count == 3
         assert [call["text"]["format"]["name"] for call in client.responses.calls] == [
@@ -150,10 +169,40 @@ def test_openai_adapter_preserves_wide_250_plus_column_context_without_truncatio
     }
     client = _MockClient([_response({"description": "Wide", "synonyms": []})])
     llm = OpenAIStructuredLLM("mock-model", client=client)
-
     result = _generate(llm, "taxonomy", context)
-
     sent = json.loads(client.responses.calls[0]["input"])
     assert result["description"] == "Wide"
     assert len(sent["columns"]) == 251
     assert sent["columns"]["column_250"] == {"data_type": "INTEGER"}
+
+
+def test_openai_adapter_smoke_synthetic_metadata_env_creds():
+    """Explicitly opt-in live request; synthetic data only, never normal CI."""
+    if os.environ.get(_LIVE_SMOKE_OPT_IN) != "1":
+        pytest.skip(f"set {_LIVE_SMOKE_OPT_IN}=1 to authorize the live smoke request")
+    if not os.environ.get("OPENAI_API_KEY"):
+        pytest.skip("OPENAI_API_KEY is required together with explicit live smoke opt-in")
+    from openai import OpenAI
+
+    api_key = os.environ["OPENAI_API_KEY"]
+    client = OpenAI(api_key=api_key, max_retries=0)
+    llm = OpenAIStructuredLLM("gpt-4o-mini", client=client)
+    result = _generate(
+        llm,
+        "taxonomy",
+        {
+            "key": "synthetic_sales",
+            "description": "Synthetic sales data",
+            "columns": {"revenue": {"data_type": "DOUBLE", "comment": "Synthetic revenue"}},
+        },
+    )
+    assert set(result) == {"description", "synonyms"}
+    assert llm.provider_name == "openai"
+    assert llm.model_name == "gpt-4o-mini"
+
+
+def test_openai_live_smoke_requires_separate_opt_in_even_with_api_key(monkeypatch):
+    monkeypatch.delenv(_LIVE_SMOKE_OPT_IN, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-test-key-not-used")
+    with pytest.raises(pytest.skip.Exception, match="live smoke request"):
+        test_openai_adapter_smoke_synthetic_metadata_env_creds()

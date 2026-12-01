@@ -1217,6 +1217,71 @@ def test_v306_opt_in_duckdb_json_profile_returns_only_bounded_key_evidence():
         connection.close()
 
 
+def test_v306_unapproved_slice_values_never_reach_prompts_or_saved_semantics():
+    import duckdb
+    from semantic_context_engine.enrichment import DeterministicFakeLLM, enrich_object
+    from semantic_context_engine.normalization import normalize_object_metadata
+
+    marker = "PRIVATE_UNAPPROVED_SLICE_7b2c"
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.execute(
+            "CREATE TABLE events(event_id INTEGER, event_type VARCHAR, payload JSON)"
+        )
+        connection.execute(
+            "INSERT INTO events VALUES "
+            "(1, 'ruptura', '{\"store_id\":1}'), "
+            f"(2, '{marker}', '{{\"secret\":\"{marker}\"}}')"
+        )
+        specs = [
+            {
+                "key": "events",
+                "fqn": "main.events",
+                "json_profiles": [
+                    {
+                        "column": "payload",
+                        "discriminator_column": "event_type",
+                        "approved_values": ["ruptura"],
+                        "max_depth": 2,
+                    }
+                ],
+            }
+        ]
+        source = DuckDBSource(connection, specs)
+        structural = normalize_object_metadata(source.describe("events"))
+        profile = source.profile_json_keys("events")
+        delegate = DeterministicFakeLLM()
+
+        class CaptureLLM:
+            model_name = delegate.model_name
+            provider_name = delegate.provider_name
+            prompt_version = delegate.prompt_version
+
+            def __init__(self):
+                self.contexts = []
+
+            def generate(self, stage, context, schema, *, timeout_seconds):
+                self.contexts.append(json.dumps(context, sort_keys=True))
+                return delegate.generate(stage, context, schema, timeout_seconds=timeout_seconds)
+
+        llm = CaptureLLM()
+        entity = enrich_object(
+            source,
+            structural,
+            llm,
+            query_budget=0,
+            formula_query_budget=0,
+            discriminator_query_budget=0,
+        )
+        assert profile["status"] == "complete"
+        assert [item["value"] for item in profile["slices"]] == ["ruptura"]
+        assert marker not in json.dumps(profile)
+        assert marker not in "\n".join(llm.contexts)
+        assert marker not in json.dumps(entity.to_dict())
+    finally:
+        connection.close()
+
+
 def test_v307_duckdb_hierarchy_requires_nonvacuous_functional_dependency():
     import duckdb
     from semantic_context_engine.normalization import normalize_object_metadata

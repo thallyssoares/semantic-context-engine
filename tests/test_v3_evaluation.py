@@ -606,7 +606,7 @@ def test_v308_json_path_join_uses_approved_discriminator_and_aggregate_only():
 
 def test_v310_evaluation_records_keep_infrastructure_out_of_quality_score():
     common = {
-        "version": "0.2.0",
+        "version": "0.3.0",
         "model": "deterministic-fake",
         "prompt_schema": "v1/schema-v1",
         "dataset": "synthetic-v3",
@@ -660,7 +660,7 @@ def test_v310_reference_matrix_e01_to_e12_runs_against_synthetic_duckdb():
     conn = duckdb.connect(":memory:")
     cases = []
     base = {
-        "version": "0.2.0",
+        "version": "0.3.0",
         "model": "deterministic-fake",
         "prompt_schema": "sce-semantic-v1/semantic-output-v1",
         "dataset": "synthetic-sales-targets-events-v1",

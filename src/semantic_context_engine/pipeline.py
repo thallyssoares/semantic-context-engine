@@ -236,6 +236,8 @@ class RelationPipeline:
             from semantic_context_engine.relations import (
                 candidate_identity,
                 deterministic_candidates,
+                measure_guidance_signature,
+                refreshed_measure_guidance,
                 validate_candidates,
             )
             import hashlib
@@ -255,8 +257,14 @@ class RelationPipeline:
                 )
 
             overrides = []
+            object_overrides = {}
             try:
-                overrides = registry.load_overrides().get("relationships", [])
+                override_document = registry.load_overrides()
+                overrides = override_document.get("relationships", [])
+                object_overrides = {
+                    **override_document.get("objects", {}),
+                    **override_document.get("entities", {}),
+                }
             except Exception as exc:
                 report["status"] = "failed"
                 report.setdefault("failed", {})["relations"] = (
@@ -402,6 +410,7 @@ class RelationPipeline:
                 | set(report.get("changed", {}))
                 | set(report.get("removed", []))
             )
+
             all_pair_tokens = current_pairs | prior_pairs | override_pairs | set(prior_cache)
             if recompute_relations or (not prior_cache and not prior_work):
                 affected_pairs = set(current_pairs) | (prior_pairs & current_pairs)
@@ -681,6 +690,10 @@ class RelationPipeline:
                     def capabilities(self):
                         return self.wrapped.capabilities
 
+                    def condition_is_approved(self, *args, **kwargs):
+                        checker = getattr(self.wrapped, "condition_is_approved", None)
+                        return bool(callable(checker) and checker(*args, **kwargs))
+
                     def relationship_metrics(self, *args, **kwargs):
                         counted = getattr(self.wrapped, "relationship_metrics_counted", None)
                         if callable(counted):
@@ -776,6 +789,24 @@ class RelationPipeline:
                 processed_pairs.add(token)
 
             relation_results = [result_records[cid] for cid in sorted(result_records)]
+            current_entities = (semantic_data or {}).get(
+                "entities", prior_semantic.get("entities", {})
+            )
+            for rel in relation_results:
+                if not isinstance(rel, dict):
+                    continue
+                rel["measure_guidance"] = refreshed_measure_guidance(
+                    rel,
+                    current_entities,
+                    object_overrides,
+                    self.config.relation_min_match_rate,
+                )
+                rel["measure_guidance_signature"] = measure_guidance_signature(
+                    rel.get("source", ""),
+                    rel.get("target", ""),
+                    current_entities,
+                    object_overrides,
+                )
             if self.llm is not None and generated["annotations"]:
                 by_id = {r["id"]: r for r in relation_results if r.get("id")}
                 for annotation in generated["annotations"]:

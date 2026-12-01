@@ -382,49 +382,6 @@ class Registry:
             else expected_pointer
         )
         current_active = self.load_active(pointer=baseline_pointer)
-        if current_active and current_active.version == structural_snapshot.version:
-            # A no-op still has to be truthful about the state against which it
-            # was compiled. Hold the override lock so a human edit cannot race
-            # the revision check; compare the complete pointer token so a
-            # publication (including same-version metadata changes) is visible.
-            with self._override_publish_lock():
-                live_pointer = self.read_active_pointer()
-                override_changed = (
-                    expected_override_revision is not None
-                    and self.override_revision() != expected_override_revision
-                )
-                if live_pointer != baseline_pointer or override_changed:
-                    live_active = self.load_active(pointer=live_pointer)
-                    message = (
-                        "Overrides changed during compilation; publish aborted"
-                        if override_changed
-                        else "Concurrent publication: active baseline differs from compiled version"
-                    )
-                    return {
-                        "status": "failed",
-                        "baseline": live_active.version if live_active else None,
-                        "compiled_against": baseline_pointer,
-                        "candidate": structural_snapshot.version,
-                        "added": [],
-                        "changed": {},
-                        "removed": [],
-                        "unchanged": [],
-                        "failed": {"publish": message},
-                        "override_conflicts": [],
-                    }
-                # Use the live read as the consistency point for this no-op.
-                return {
-                    "status": "no_changes",
-                    "baseline": current_active.version,
-                    "candidate": structural_snapshot.version,
-                    "added": [],
-                    "changed": {},
-                    "removed": [],
-                    "unchanged": list(current_active.objects.keys()),
-                    "failed": {},
-                    "override_conflicts": [],
-                }
-
         # Calcular diff vs baseline
         if current_active:
             diff = diff_structural(current_active, structural_snapshot)
@@ -442,10 +399,69 @@ class Registry:
         semantic_changed = False
         if semantic_data is not None and current_active is not None:
             semantic_changed = semantic_data != self.load_semantic(current_active.version)
-            if diff["status"] == "no_changes" and semantic_changed:
-                # Publishing enrichment for an already-published structure is
-                # a new immutable snapshot even though its structural diff is empty.
-                diff["status"] = "published"
+
+        if diff["status"] == "no_changes" and current_active is not None:
+            # Every no-op publication has one explicit linearization point.
+            # The same cross-process lock serializes active-pointer and override
+            # writers, so the pinned compile inputs are checked together.
+            with self._override_publish_lock():
+                live_pointer = self.read_active_pointer()
+                live_revision = self.override_revision()
+                if live_pointer != baseline_pointer or (
+                    expected_override_revision is not None
+                    and live_revision != expected_override_revision
+                ):
+                    live_active = self.load_active(pointer=live_pointer)
+                    message = (
+                        "Overrides changed during compilation; publish aborted"
+                        if expected_override_revision is not None
+                        and live_revision != expected_override_revision
+                        else "Concurrent publication: active baseline differs from compiled version"
+                    )
+                    return {
+                        "status": "failed",
+                        "baseline": live_active.version if live_active else None,
+                        "compiled_against": baseline_pointer,
+                        "candidate": structural_snapshot.version,
+                        "added": [],
+                        "changed": {},
+                        "removed": [],
+                        "unchanged": [],
+                        "failed": {"publish": message},
+                        "override_conflicts": [],
+                    }
+                if semantic_changed:
+                    # Preserve immutable snapshot semantics: a changed semantic
+                    # payload must get a new candidate version, never be
+                    # silently treated as no_changes or overwrite this version.
+                    if structural_snapshot.version == current_active.version:
+                        return {
+                            "status": "failed",
+                            "baseline": current_active.version,
+                            "compiled_against": baseline_pointer,
+                            "candidate": structural_snapshot.version,
+                            "added": [],
+                            "changed": {},
+                            "removed": [],
+                            "unchanged": [],
+                            "failed": {
+                                "publish": "Semantic content changed for an immutable snapshot version"
+                            },
+                            "override_conflicts": [],
+                        }
+                    diff["status"] = "published"
+                else:
+                    return {
+                        "status": "no_changes",
+                        "baseline": current_active.version if current_active else None,
+                        "candidate": structural_snapshot.version,
+                        "added": [],
+                        "changed": {},
+                        "removed": [],
+                        "unchanged": list(current_active.objects.keys()) if current_active else [],
+                        "failed": {},
+                        "override_conflicts": [],
+                    }
 
         conflicts = self._check_override_conflicts(structural_snapshot)
         # Relatório; a policy de gating permanece em aberto, então reportamos
@@ -469,6 +485,10 @@ class Registry:
             # save_overrides uses the same lock, preventing an edit between
             # revision validation and activation.
             with self._override_publish_lock():
+                if self.read_active_pointer() != baseline_pointer:
+                    raise PublicationConflictError(
+                        "Active pointer changed during compilation; publish aborted"
+                    )
                 if (
                     expected_override_revision is not None
                     and self.override_revision() != expected_override_revision

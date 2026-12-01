@@ -67,6 +67,13 @@ def _measure_guidance(
         "verified",
         "corrected",
     }
+    verified_grain = entity.get("grain", [])
+    grain_covers_join_keys = (
+        grain_verified
+        and isinstance(verified_grain, list)
+        and bool(join_keys)
+        and set(join_keys) <= set(verified_grain)
+    )
     guidance = []
     for column in columns:
         if not isinstance(column, dict):
@@ -83,7 +90,7 @@ def _measure_guidance(
             "consumer_target_grain": "not_requested",
         }
         if role == "additive_measure":
-            condition_met = grain_verified and side_preserved and match_rate == 1.0
+            condition_met = grain_covers_join_keys and side_preserved and match_rate == 1.0
             row.update(
                 {
                     "status": "conditional" if condition_met else "not_established",
@@ -96,14 +103,19 @@ def _measure_guidance(
                         "verified grain, full key coverage, and row preservation support a "
                         "conditional additive recommendation"
                         if condition_met
-                        else "grain, full key coverage, or row preservation is not established"
+                        else "verified grain covering the join keys, full key coverage, or "
+                        "row preservation is not established"
                     ),
                 }
             )
         else:
             selected = column.get("recompute_from", [])
             formula_state = column.get("formula_choice_status", "unverified")
-            if formula_state == "unique_full_coverage" and isinstance(selected, list) and selected:
+            if (
+                formula_state in {"unique_full_coverage", "human_approved"}
+                and isinstance(selected, list)
+                and selected
+            ):
                 row.update(
                     {
                         "status": "review_required",
@@ -122,6 +134,109 @@ def _measure_guidance(
                 )
         guidance.append(row)
     return guidance
+
+
+def _effective_measure_entity(entity: dict, object_override: dict) -> dict:
+    """Apply human semantic fields for advice without changing measured evidence."""
+    effective = dict(entity)
+    columns = [dict(item) for item in entity.get("columns", []) if isinstance(item, dict)]
+    by_name = {item.get("name"): item for item in columns}
+    if isinstance(object_override.get("grain"), list):
+        if object_override["grain"] != entity.get("grain", []):
+            effective["grain_check"] = {"status": "unverified"}
+        effective["grain"] = list(object_override["grain"])
+    for column_name, override in object_override.get("columns", {}).items():
+        if not isinstance(override, dict) or column_name not in by_name:
+            continue
+        column = by_name[column_name]
+        if "role" in override:
+            column["role"] = override["role"]
+        formula = override.get("formula", {})
+        recompute_from = formula.get("recompute_from", override.get("recompute_from"))
+        if isinstance(recompute_from, list):
+            column["recompute_from"] = list(recompute_from)
+            column["formula_choice_status"] = "human_approved"
+    effective["columns"] = columns
+    return effective
+
+
+def measure_guidance_signature(
+    source_key: str,
+    target_key: str,
+    entities: dict,
+    object_overrides: dict,
+) -> str:
+    """Fingerprint only semantic inputs used by conditional measure advice."""
+    relevant = {}
+    for key in (source_key, target_key):
+        entity = entities.get(key, {}) if isinstance(entities, dict) else {}
+        override = object_overrides.get(key, {}) if isinstance(object_overrides, dict) else {}
+        effective = _effective_measure_entity(entity, override)
+        relevant[key] = {
+            "grain": effective.get("grain", []),
+            "grain_check": effective.get("grain_check", {}),
+            "columns": [
+                {
+                    "name": item.get("name"),
+                    "role": item.get("role"),
+                    "recompute_from": item.get("recompute_from", []),
+                    "formula_choice_status": item.get("formula_choice_status", "unverified"),
+                }
+                for item in effective.get("columns", [])
+                if isinstance(item, dict)
+            ],
+        }
+    encoded = json.dumps(relevant, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def refreshed_measure_guidance(
+    relation: dict,
+    entities: dict,
+    object_overrides: dict,
+    min_match_rate: float,
+) -> list[dict]:
+    """Rebuild advice from unchanged measured metrics and current semantics."""
+    metrics = relation.get("metrics", {})
+    if (
+        relation.get("type") not in {"join", "temporal"}
+        or relation.get("verdict") == "below_threshold"
+        or metrics.get("normalization_collision")
+        or not isinstance(metrics.get("source_match_rate"), (int, float))
+        or not isinstance(metrics.get("target_match_rate"), (int, float))
+        or min(metrics["source_match_rate"], metrics["target_match_rate"]) <= min_match_rate
+    ):
+        return []
+    source_key, target_key = relation.get("source"), relation.get("target")
+    if not isinstance(source_key, str) or not isinstance(target_key, str):
+        return []
+    source_entity = _effective_measure_entity(
+        entities.get(source_key, {}), object_overrides.get(source_key, {})
+    )
+    target_entity = _effective_measure_entity(
+        entities.get(target_key, {}), object_overrides.get(target_key, {})
+    )
+    source_preserved = metrics.get("source_side_preserved")
+    target_preserved = metrics.get("target_side_preserved")
+    if not isinstance(source_preserved, bool):
+        source_preserved = metrics.get("source_fanout", metrics.get("fanout", 1)) <= 1
+    if not isinstance(target_preserved, bool):
+        target_preserved = metrics.get("target_fanout", 1) <= 1
+    source_keys = relation.get("source_keys") or []
+    target_keys = relation.get("target_keys") or []
+    return _measure_guidance(
+        source_key,
+        source_entity,
+        source_keys,
+        side_preserved=source_preserved,
+        match_rate=metrics["source_match_rate"],
+    ) + _measure_guidance(
+        target_key,
+        target_entity,
+        target_keys,
+        side_preserved=target_preserved,
+        match_rate=metrics["target_match_rate"],
+    )
 
 
 def deterministic_candidates(objects: dict) -> list[dict]:

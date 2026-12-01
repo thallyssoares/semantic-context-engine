@@ -44,6 +44,7 @@ class OpenAIStructuredLLM:
         self.usage_totals: dict[str, int] = {}
         self.last_duration_seconds: float | None = None
         self.total_duration_seconds = 0.0
+        self.last_response_status: str | None = None
 
     def generate(
         self,
@@ -75,6 +76,10 @@ class OpenAIStructuredLLM:
                 model=self.model_name,
                 instructions=instructions,
                 input=json.dumps(request_context, ensure_ascii=False, separators=(",", ":")),
+                # Responses are not needed for later retrieval; the API otherwise
+                # stores them by default. This is a minimization setting, not a
+                # promise that provider-side abuse monitoring has zero retention.
+                store=False,
                 text={
                     "format": {
                         "type": "json_schema",
@@ -103,8 +108,14 @@ class OpenAIStructuredLLM:
         self.last_duration_seconds = perf_counter() - started
         self.total_duration_seconds += self.last_duration_seconds
         self.last_usage = _usage_counts(getattr(response, "usage", None))
+        status = getattr(response, "status", None)
+        self.last_response_status = status if isinstance(status, str) else None
         for key, value in self.last_usage.items():
             self.usage_totals[key] = self.usage_totals.get(key, 0) + value
+        if status == "incomplete":
+            raise ProviderPermanentError("OpenAI returned an incomplete structured response")
+        if status in {"failed", "cancelled"}:
+            raise ProviderPermanentError("OpenAI did not complete the structured response")
         output_text = getattr(response, "output_text", None)
         if not isinstance(output_text, str) or not output_text:
             raise ProviderPermanentError("OpenAI response did not contain structured output")

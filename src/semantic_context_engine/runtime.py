@@ -13,6 +13,7 @@ from typing import Any
 from semantic_context_engine.registry import Registry
 from semantic_context_engine.errors import safe_error_label
 from semantic_context_engine.models import StructuralSnapshot
+from semantic_context_engine.relations import measure_guidance_signature
 
 
 def _verified_hierarchy_details(paths, evidence, valid_columns: set[str]) -> list[dict[str, Any]]:
@@ -551,6 +552,29 @@ class RuntimeView:
             if not isinstance(record, dict):
                 continue
             row = dict(record)
+            stored_guidance_signature = row.get("measure_guidance_signature")
+            if isinstance(stored_guidance_signature, str):
+                expected_guidance_signature = measure_guidance_signature(
+                    row.get("source", ""),
+                    row.get("target", ""),
+                    self._semantic.get("entities", {}),
+                    self._object_overrides(),
+                )
+                if stored_guidance_signature != expected_guidance_signature:
+                    row["measure_guidance"] = []
+                    row["measure_guidance_status"] = "stale"
+                    row["caution"] = (
+                        row.get("caution", "") + "; " if row.get("caution") else ""
+                    ) + ("measure guidance is stale after semantic changes; revalidate before use")
+            elif row.get("measure_guidance"):
+                # Legacy records cannot prove which roles, formulas, or grain
+                # supported their recommendation. Fail closed instead of
+                # presenting unverifiable advice as current.
+                row["measure_guidance"] = []
+                row["measure_guidance_status"] = "unverified"
+                row["caution"] = (row.get("caution", "") + "; " if row.get("caution") else "") + (
+                    "measure guidance has no semantic basis signature; revalidate before use"
+                )
             if row.get("verdict") not in {
                 "accepted",
                 "warning_many_to_many",
@@ -662,6 +686,7 @@ class RuntimeView:
             "agregar_antes": rel.get("aggregate_first"),
             "aggregation_safety": rel.get("aggregation_safety"),
             "orientacao_medidas": measure_guidance,
+            "orientacao_medidas_status": rel.get("measure_guidance_status", "current"),
             "cuidado": rel.get("caution"),
             "serve_para": rel.get("answers", []),
             "servida": rel.get("served", False),
@@ -689,6 +714,7 @@ class RuntimeView:
             "veredito": rel.get("verdict"),
             "aggregation_safety": rel.get("aggregation_safety"),
             "orientacao_medidas": measure_guidance,
+            "orientacao_medidas_status": rel.get("measure_guidance_status", "current"),
             "match": metrics.get("source_match_rate"),
             "match_destino": metrics.get("target_match_rate"),
             "fanout": metrics.get("fanout"),
