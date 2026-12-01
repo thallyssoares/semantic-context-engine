@@ -19,13 +19,15 @@ from semantic_context_engine.sources.base import (
     RelationshipAggregateSource,
     MeteredRelationshipAggregateSource,
     SemistructuredProfileSource,
+    BoundedSamplingSource,
+    ColumnStatisticsSource,
 )
 from semantic_context_engine.enrichment import (
     StructuredLLM,
     DeterministicFakeLLM,
     EntitySemantic,
 )
-from semantic_context_engine.openai_adapter import OpenAIStructuredLLM
+from semantic_context_engine.integrations.langchain import LangChainStructuredLLM
 
 # Registry and storage
 from semantic_context_engine.registry import Registry
@@ -90,9 +92,11 @@ __all__ = [
     "RelationshipAggregateSource",
     "MeteredRelationshipAggregateSource",
     "SemistructuredProfileSource",
+    "BoundedSamplingSource",
+    "ColumnStatisticsSource",
     "StructuredLLM",
     "DeterministicFakeLLM",
-    "OpenAIStructuredLLM",
+    "LangChainStructuredLLM",
     "EntitySemantic",
     "Registry",
     "LocalStorage",

@@ -1,6 +1,11 @@
 """Independent semantic and relationship processing stages for sync."""
 
 import json
+import hashlib
+import re
+import math
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from semantic_context_engine.sources.base import Source
@@ -13,13 +18,239 @@ from semantic_context_engine.errors import (
 )
 
 
+def _sanitize_sample_context(
+    object_key: str,
+    values: Any,
+    transform,
+    *,
+    allowed_columns: list[str],
+    max_payload_bytes: int,
+    max_value_bytes: int,
+) -> Any:
+    if not isinstance(values, (dict, list)):
+        raise ValueError("Sampling returned malformed bounded values")
+
+    def safe_value(column: str, value: Any) -> Any:
+        if transform is not None:
+            value = transform(object_key, column, value)
+        if value is None or isinstance(value, bool):
+            if len(json.dumps(value).encode("utf-8")) > max_value_bytes:
+                raise ValueError("Sample value exceeds configured byte budget")
+            return value
+        if isinstance(value, int):
+            if len(str(value).encode("utf-8")) > max_value_bytes:
+                raise ValueError("Sample value exceeds configured byte budget")
+            return value
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError("Sample numeric value is not finite")
+            if len(str(value).encode("utf-8")) > max_value_bytes:
+                raise ValueError("Sample value exceeds configured byte budget")
+            return value
+        if isinstance(value, (date, datetime)):
+            value = value.isoformat()
+        elif isinstance(value, Decimal):
+            value = str(value)
+        if not isinstance(value, str):
+            raise ValueError("Sample transform must return JSON scalar values")
+        raw = value.encode("utf-8")
+        if len(raw) > max_value_bytes:
+            raise ValueError("Sample value exceeds configured byte budget")
+        return value
+
+    safe: Any
+    if isinstance(values, list):
+        safe = [
+            {str(column): safe_value(str(column), value) for column, value in row.items()}
+            for row in values
+            if isinstance(row, dict)
+        ]
+    else:
+        safe = {
+            str(column): [safe_value(str(column), item) for item in items]
+            for column, items in values.items()
+            if isinstance(items, list)
+        }
+    returned_columns = (
+        {name for row in safe for name in row} if isinstance(safe, list) else set(safe)
+    )
+    if not returned_columns <= set(allowed_columns):
+        raise ValueError("Sampling source returned a non-allowlisted column")
+    size = len(json.dumps(safe, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    if size > max_payload_bytes:
+        raise ValueError("Sample payload exceeds configured byte budget")
+    return safe
+
+
+def _contains_sample_value(entity: Any, sample: Any) -> bool:
+    candidates: list[Any] = []
+
+    def collect(value: Any) -> None:
+        if isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+        elif isinstance(value, str) and value:
+            candidates.append(value)
+        elif isinstance(value, (bool, int, float)):
+            candidates.append(str(value))
+
+    collect(sample)
+    serialized: list[str] = []
+
+    def scan(value: Any) -> None:
+        if isinstance(value, dict):
+            for item in value.values():
+                scan(item)
+        elif isinstance(value, list):
+            for item in value:
+                scan(item)
+        elif isinstance(value, str):
+            serialized.append(value)
+        elif value is not None:
+            serialized.append(str(value))
+
+    scan(entity)
+    for candidate in candidates:
+        if candidate in (None, ""):
+            continue
+        if any(value == candidate for value in serialized):
+            return True
+        if isinstance(candidate, str):
+            if len(candidate) >= 4 and any(candidate in value for value in serialized):
+                return True
+            if len(candidate) < 4:
+                token = re.compile(r"(?<![\w])" + re.escape(candidate) + r"(?![\w])")
+                if any(token.search(value) for value in serialized):
+                    return True
+    return False
+
+
+def _relationship_semantic_projection(
+    semantic_data: dict | None,
+    object_keys: set[str],
+    candidates: list[dict],
+    object_overrides: dict,
+    *,
+    max_bytes: int = 131072,
+    max_columns_per_object: int = 64,
+) -> dict[str, Any]:
+    entities = (semantic_data or {}).get("entities", {})
+    needed: dict[str, set[str]] = {key: set() for key in object_keys}
+    for candidate in candidates:
+        for side in ("source", "target"):
+            key = candidate.get(side)
+            if key not in needed:
+                continue
+            needed[key].update(candidate.get(f"{side}_keys", []))
+    projection: dict[str, Any] = {}
+    for key in sorted(object_keys):
+        entity = entities.get(key)
+        if not isinstance(entity, dict):
+            projection[key] = {"status": "semantic_unavailable"}
+            continue
+        columns = entity.get("columns", [])
+        if not isinstance(columns, list):
+            projection[key] = {"status": "semantic_unavailable"}
+            continue
+        by_name = {
+            name: item
+            for item in columns
+            if isinstance(item, dict) and isinstance((name := item.get("name")), str)
+        }
+        essential = set(needed[key]) | set(entity.get("grain", []))
+        for column in columns:
+            if not isinstance(column, dict):
+                continue
+            if column.get("role") in {"additive_measure", "non_additive_measure"}:
+                name = column.get("name")
+                if isinstance(name, str):
+                    essential.add(name)
+                essential.update(
+                    item for item in column.get("recompute_from", []) if isinstance(item, str)
+                )
+        if entity.get("time_column"):
+            essential.add(entity["time_column"])
+        for path in entity.get("hierarchies", []):
+            if isinstance(path, list):
+                essential.update(item for item in path if isinstance(item, str))
+        essential_order = sorted(essential)
+        if len(essential_order) > max_columns_per_object:
+            raise ValueError("Relationship semantic context exceeds essential column limit")
+        selected = essential_order + [
+            name
+            for name in sorted(by_name)
+            if name not in essential and len(essential_order) < max_columns_per_object
+        ]
+        selected = selected[:max_columns_per_object]
+        overrides = object_overrides.get(key, {})
+        relevant_override = {
+            field: overrides[field]
+            for field in ("role", "family", "description", "time_column", "grain", "limitations")
+            if field in overrides
+        }
+        override_columns = overrides.get("columns", {})
+        if isinstance(override_columns, dict):
+            relevant_override["columns"] = {
+                name: override_columns[name] for name in selected if name in override_columns
+            }
+        projected_columns = []
+        for name in selected:
+            if name not in by_name:
+                continue
+            item = dict(by_name[name])
+            column_override = (
+                override_columns.get(name, {}) if isinstance(override_columns, dict) else {}
+            )
+            if isinstance(column_override, dict):
+                item.update(column_override)
+            projected_columns.append(item)
+        projection[key] = {
+            "description": entity.get("description", ""),
+            "purpose": entity.get("purpose", entity.get("description", "")),
+            "families": entity.get("families", {}),
+            "grain": {
+                "proposed": entity.get("grain", []),
+                "verification": entity.get("grain_check", {}).get("status", "unknown"),
+                "verified": entity.get("grain_check", {}).get("final")
+                if entity.get("grain_check", {}).get("status") == "verified"
+                else None,
+            },
+            "time_column": entity.get("time_column"),
+            "columns": projected_columns,
+            "hierarchies": [
+                {"path": path, "status": "verified"} for path in entity.get("hierarchies", [])
+            ],
+            "hierarchy_evidence": entity.get("hierarchy_evidence", [])[:32],
+            "discriminator_grain_evidence": entity.get("discriminator_grain_evidence", [])[:32],
+            "formula_coverage": entity.get("formula_coverage", [])[:32],
+            "limitations": entity.get("limitations", [])[:32],
+            "effective_human_overrides": relevant_override,
+            "omitted_column_count": max(0, len(by_name) - len(selected)),
+        }
+    encoded = json.dumps(projection, sort_keys=True, ensure_ascii=False, default=str).encode()
+    if len(encoded) > max_bytes:
+        raise ValueError("Relationship semantic context exceeds payload budget")
+    return projection
+
+
 class SemanticPipeline:
     """Preserve, enrich, and invalidate semantic artifacts for a candidate."""
 
-    def __init__(self, *, config: Any, source: Source, llm: StructuredLLM | None):
+    def __init__(
+        self,
+        *,
+        config: Any,
+        source: Source,
+        llm: StructuredLLM | None,
+        sample_transform=None,
+    ):
         self.config = config
         self.source = source
         self.llm = llm
+        self.sample_transform = sample_transform
 
     def process(
         self,
@@ -137,8 +368,101 @@ class SemanticPipeline:
             enriched_keys = []
             grain_checks = {}
             enrichment_failed = {}
+            sampling_report: dict[str, dict[str, Any]] = {}
+            sampling_queries = 0
+            profile_report: dict[str, dict[str, Any]] = {}
+            profile_queries = 0
+            sample_policy = getattr(self.config, "sampling", {})
+            sampling_enabled = bool(sample_policy.get("enabled", False))
+            allowed_samples = sample_policy.get("allowed_columns", {})
+            sample_mode = sample_policy.get("mode", "rows")
+            sample_policy_revision = hashlib.sha256(
+                json.dumps(sample_policy, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            profile_policy = getattr(self.config, "profiling", {})
+            profile_enabled = bool(profile_policy.get("enabled", False))
+            profile_columns = profile_policy.get("allowed_columns", {})
+            profile_budget = int(profile_policy.get("max_queries_per_run", 0))
+            profile_policy_revision = hashlib.sha256(
+                json.dumps(profile_policy, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
             for key in enrichment_keys:
                 try:
+                    sample_context = None
+                    profile_context = None
+                    if profile_enabled:
+                        allowed_profile_columns = profile_columns.get(key, [])
+                        if not allowed_profile_columns:
+                            profile_report[key] = {"status": "no_approved_columns", "queries": 0}
+                        elif profile_queries >= profile_budget:
+                            profile_report[key] = {"status": "budget_exhausted", "queries": 0}
+                        elif not getattr(
+                            getattr(self.source, "capabilities", None), "column_statistics", False
+                        ) or not callable(getattr(self.source, "profile_column_statistics", None)):
+                            profile_report[key] = {"status": "unsupported", "queries": 0}
+                        else:
+                            profile_method = getattr(self.source, "profile_column_statistics")
+                            measured = profile_method(
+                                candidate.objects[key], allowed_profile_columns
+                            )
+                            actual = measured.get("query_count", 0)
+                            if actual != 1 or profile_queries + actual > profile_budget:
+                                raise ValueError(
+                                    "Profile source exceeded its declared query budget"
+                                )
+                            profile_queries += actual
+                            profile_context = measured.get("statistics")
+                            if not isinstance(profile_context, dict):
+                                raise ValueError("Profile source returned malformed statistics")
+                            profile_report[key] = {"status": "measured", "queries": actual}
+                    if sampling_enabled:
+                        allowed_columns = allowed_samples.get(key, [])
+                        budget = int(sample_policy.get("max_queries_per_run", 0))
+                        cost = 1 if sample_mode == "rows" else len(allowed_columns)
+                        if not allowed_columns:
+                            sampling_report[key] = {"status": "no_approved_columns", "queries": 0}
+                        elif sampling_queries + cost > budget:
+                            sampling_report[key] = {"status": "budget_exhausted", "queries": 0}
+                        elif not getattr(
+                            getattr(self.source, "capabilities", None), "bounded_sampling", False
+                        ) or not callable(getattr(self.source, "sample_values", None)):
+                            sampling_report[key] = {"status": "unsupported", "queries": 0}
+                        else:
+                            sample_method = getattr(self.source, "sample_values")
+                            sampled = sample_method(
+                                candidate.objects[key],
+                                allowed_columns,
+                                mode=sample_mode,
+                                max_rows=int(sample_policy.get("max_rows_per_object", 5)),
+                                max_values=int(sample_policy.get("max_values_per_column", 5)),
+                                max_queries=budget - sampling_queries,
+                            )
+                            actual_queries = sampled.get("query_count", 0)
+                            if (
+                                isinstance(actual_queries, bool)
+                                or not isinstance(actual_queries, int)
+                                or actual_queries < 0
+                                or actual_queries > budget - sampling_queries
+                            ):
+                                raise ValueError(
+                                    "Sampling source exceeded its declared query budget"
+                                )
+                            sampling_queries += actual_queries
+                            sample_context = _sanitize_sample_context(
+                                key,
+                                sampled.get("values"),
+                                self.sample_transform,
+                                allowed_columns=allowed_columns,
+                                max_payload_bytes=int(sample_policy.get("max_payload_bytes", 8192)),
+                                max_value_bytes=int(sample_policy.get("max_value_bytes", 256)),
+                            )
+                            sampling_report[key] = {
+                                "status": "sampled",
+                                "queries": actual_queries,
+                                "payload_bytes": len(
+                                    json.dumps(sample_context, ensure_ascii=False).encode("utf-8")
+                                ),
+                            }
                     entity = enrich_object(
                         self.source,
                         candidate.objects[key],
@@ -149,7 +473,17 @@ class SemanticPipeline:
                         discriminator_query_budget=getattr(
                             self.config, "discriminator_query_budget", 0
                         ),
+                        sample_context=sample_context,
+                        profile_context=profile_context,
+                        profiling_policy_revision=(
+                            profile_policy_revision if profile_enabled else None
+                        ),
+                        sampling_policy_revision=(
+                            sample_policy_revision if sampling_enabled else None
+                        ),
                     ).to_dict()
+                    if sample_context and _contains_sample_value(entity, sample_context):
+                        raise ValueError("sampled values cannot be persisted in semantic output")
                     entities[key] = entity
                     enriched_keys.append(key)
                     grain_checks[key] = entity["grain_check"]
@@ -173,6 +507,10 @@ class SemanticPipeline:
                 "enriched": enriched_keys,
                 "grain_checks": grain_checks,
                 "recompiled": recompile,
+                "sampling": sampling_report,
+                "sampling_queries": sampling_queries,
+                "profiling": profile_report,
+                "profiling_queries": profile_queries,
             }
             if enriched_keys and report.get("status") == "no_changes":
                 report["status"] = "published" if publish else "dry_run"
@@ -240,7 +578,23 @@ class RelationPipeline:
                 refreshed_measure_guidance,
                 validate_candidates,
             )
+            from semantic_context_engine.enrichment import _prompt_bundle_hash, _safe_identity
             import hashlib
+
+            def llm_provenance_snapshot():
+                usage = getattr(self.llm, "usage_totals", {})
+                stages = getattr(self.llm, "stage_calls", {})
+                fake_calls = getattr(self.llm, "calls", None)
+                return {
+                    "calls": getattr(self.llm, "request_count", None),
+                    "retries": getattr(self.llm, "retry_count", None),
+                    "duration": getattr(self.llm, "total_duration_seconds", None),
+                    "usage": dict(usage) if isinstance(usage, dict) else {},
+                    "stages": dict(stages) if isinstance(stages, dict) else {},
+                    "fake_calls": len(fake_calls) if isinstance(fake_calls, list) else None,
+                }
+
+            llm_start = llm_provenance_snapshot()
 
             def pair_key(left, right):
                 return json.dumps(sorted((left, right)), separators=(",", ":"), ensure_ascii=False)
@@ -404,6 +758,22 @@ class RelationPipeline:
             current_pairs = potential_pairs | {
                 token for token in prior_pairs if set(pair_members(token)) <= object_keys
             }
+            prior_semantic_signatures = prior_semantic.get("relationship_semantic_signatures", {})
+            if not isinstance(prior_semantic_signatures, dict):
+                prior_semantic_signatures = {}
+            current_semantic_signatures: dict[str, str] = {}
+            for token in current_pairs:
+                pair_objects = set(pair_members(token))
+                pair_candidates = [item for item in candidates if pair_of(item) == token]
+                projection = _relationship_semantic_projection(
+                    semantic_data, pair_objects, pair_candidates, object_overrides
+                )
+                payload = json.dumps(
+                    projection, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                )
+                current_semantic_signatures[token] = hashlib.sha256(
+                    payload.encode("utf-8")
+                ).hexdigest()
             override_pairs = {pair_of(item) for item in overrides if pair_of(item)}
             changed_objects = (
                 set(report.get("added", []))
@@ -424,6 +794,11 @@ class RelationPipeline:
                         or prior_cache.get(token) != override_signature(token)
                     )
                 }
+            affected_pairs.update(
+                token
+                for token, signature in current_semantic_signatures.items()
+                if prior_semantic_signatures.get(token) != signature
+            )
             # A candidate-level pending/retryable record always reopens its
             # pair; a pair digest alone cannot mark a partially processed pair
             # complete.
@@ -450,6 +825,7 @@ class RelationPipeline:
             candidates = [item for item in candidates if pair_of(item) in run_pair_set]
             llm_rejections = 0
             generated: dict[str, list[dict[str, Any]]] = {"proposals": [], "annotations": []}
+            relation_llm_invoked = False
             if self.llm is not None and affected_pairs:
                 try:
                     affected_objects = {
@@ -459,10 +835,17 @@ class RelationPipeline:
                     }
                     from semantic_context_engine.enrichment import _generate
 
+                    relation_llm_invoked = True
                     generated = _generate(
                         self.llm,
                         "relations",
                         {
+                            "semantic_context": _relationship_semantic_projection(
+                                semantic_data,
+                                set(affected_objects),
+                                candidates,
+                                object_overrides,
+                            ),
                             "objects": {
                                 key: {
                                     "fqn": obj.fqn,
@@ -608,6 +991,26 @@ class RelationPipeline:
                 if reusable:
                     result = dict(prior_result_by_id[cid])
                     result["candidate_id"] = cid
+                    latest_entities = (semantic_data or {}).get(
+                        "entities", prior_semantic.get("entities", {})
+                    )
+                    expected_aggregation_signature = measure_guidance_signature(
+                        result.get("source", ""),
+                        result.get("target", ""),
+                        latest_entities,
+                        object_overrides,
+                    )
+                    if (
+                        result.get("aggregation_guidance_signature")
+                        != expected_aggregation_signature
+                    ):
+                        result["aggregate_first"] = None
+                        result["aggregation_safety"] = {
+                            "status": "stale",
+                            "recommended_preaggregation": None,
+                            "measure_specific_safety": "not_established",
+                            "reason": "semantic basis changed; measured relationship metrics were reused",
+                        }
                     state = previous_state
                     if cid in legacy_reusable_ids and state is None:
                         state = (
@@ -807,6 +1210,12 @@ class RelationPipeline:
                     current_entities,
                     object_overrides,
                 )
+                rel["aggregation_guidance_signature"] = measure_guidance_signature(
+                    rel.get("source", ""),
+                    rel.get("target", ""),
+                    current_entities,
+                    object_overrides,
+                )
             if self.llm is not None and generated["annotations"]:
                 by_id = {r["id"]: r for r in relation_results if r.get("id")}
                 for annotation in generated["annotations"]:
@@ -889,6 +1298,117 @@ class RelationPipeline:
             semantic_data["relationships"] = relation_results
             semantic_data["relationship_cache"] = relation_cache
             semantic_data["relationship_work"] = dict(sorted(work_records.items()))
+            semantic_data["relationship_semantic_signatures"] = {
+                **prior_semantic_signatures,
+                **current_semantic_signatures,
+            }
+            previous_relation_provenance = prior_semantic.get("relationship_provenance", {})
+            if not isinstance(previous_relation_provenance, dict):
+                previous_relation_provenance = {}
+            current_stage_calls = llm_provenance_snapshot()
+            provider_calls = None
+            if isinstance(llm_start["calls"], int) and isinstance(
+                current_stage_calls["calls"], int
+            ):
+                provider_calls = max(0, current_stage_calls["calls"] - llm_start["calls"])
+            elif isinstance(llm_start["stages"].get("relations"), int) and isinstance(
+                current_stage_calls["stages"].get("relations"), int
+            ):
+                provider_calls = max(
+                    0,
+                    current_stage_calls["stages"]["relations"] - llm_start["stages"]["relations"],
+                )
+            elif isinstance(llm_start["fake_calls"], int) and isinstance(
+                current_stage_calls["fake_calls"], int
+            ):
+                provider_calls = max(0, current_stage_calls["fake_calls"] - llm_start["fake_calls"])
+            if self.llm is None:
+                semantic_revision = hashlib.sha256(
+                    json.dumps(
+                        current_semantic_signatures,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest()
+                relationship_provenance = {
+                    "provider": "deterministic",
+                    "model": "none",
+                    "stage": "relations",
+                    "provider_calls": "0",
+                    "prompt_version": "none",
+                    "prompt_bundle_sha256": _prompt_bundle_hash(),
+                    "semantic_input_revision": semantic_revision,
+                }
+            elif relation_llm_invoked or provider_calls:
+                provenance_payload = {
+                    key: {
+                        "profiling": entity.get("provenance", {}).get("profiling_policy_revision"),
+                        "sampling": entity.get("provenance", {}).get("sampling_policy_revision"),
+                    }
+                    for key, entity in (semantic_data or {}).get("entities", {}).items()
+                    if isinstance(entity, dict) and isinstance(entity.get("provenance"), dict)
+                }
+                usage_delta = {
+                    key: max(0, value - llm_start["usage"].get(key, 0))
+                    for key, value in current_stage_calls["usage"].items()
+                    if isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and isinstance(llm_start["usage"].get(key, 0), int)
+                }
+                stage_delta = {
+                    key: max(0, value - llm_start["stages"].get(key, 0))
+                    for key, value in current_stage_calls["stages"].items()
+                    if isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and isinstance(llm_start["stages"].get(key, 0), int)
+                }
+                semantic_revision = hashlib.sha256(
+                    json.dumps(
+                        current_semantic_signatures,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest()
+                relationship_provenance = {
+                    "provider": _safe_identity(
+                        getattr(self.llm, "provider_name", type(self.llm).__module__)
+                    ),
+                    "model": _safe_identity(
+                        getattr(self.llm, "model_name", type(self.llm).__name__)
+                    ),
+                    "stage": "relations",
+                    "provider_calls": str(provider_calls)
+                    if provider_calls is not None
+                    else "unknown",
+                    "provider_retries": (
+                        str(max(0, current_stage_calls["retries"] - llm_start["retries"]))
+                        if isinstance(current_stage_calls["retries"], int)
+                        and isinstance(llm_start["retries"], int)
+                        else "unknown"
+                    ),
+                    "prompt_version": _safe_identity(
+                        getattr(self.llm, "prompt_version", "unknown")
+                    ),
+                    "prompt_bundle_sha256": _prompt_bundle_hash(),
+                    "semantic_input_revision": semantic_revision,
+                    "policy_revisions": json.dumps(
+                        provenance_payload, sort_keys=True, separators=(",", ":")
+                    ),
+                    "stage_calls": json.dumps(stage_delta, sort_keys=True, separators=(",", ":")),
+                    "token_usage": json.dumps(usage_delta, sort_keys=True, separators=(",", ":")),
+                }
+                duration_delta = current_stage_calls["duration"]
+                if (
+                    isinstance(duration_delta, (int, float))
+                    and not isinstance(duration_delta, bool)
+                    and isinstance(llm_start["duration"], (int, float))
+                ):
+                    relationship_provenance["duration_seconds"] = (
+                        f"{max(0.0, duration_delta - llm_start['duration']):.6f}"
+                    )
+            else:
+                relationship_provenance = dict(previous_relation_provenance)
+            semantic_data["relationship_provenance"] = relationship_provenance
             semantic_data["schema_version"] = 2
             if run_pair_tokens:
                 semantic_data["relation_pair_cursor"] = run_pair_tokens[-1]

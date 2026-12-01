@@ -58,6 +58,25 @@ class SemistructuredProfileSource(Protocol):
 
 
 @runtime_checkable
+class BoundedSamplingSource(Protocol):
+    def sample_values(
+        self,
+        structural,
+        columns: list[str],
+        *,
+        mode: str,
+        max_rows: int,
+        max_values: int,
+        max_queries: int,
+    ) -> dict: ...
+
+
+@runtime_checkable
+class ColumnStatisticsSource(Protocol):
+    def profile_column_statistics(self, structural, columns: list[str]) -> dict: ...
+
+
+@runtime_checkable
 class Source(Protocol):
     """Protocolo para conectores de fonte de metadados.
 

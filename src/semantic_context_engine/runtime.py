@@ -575,6 +575,27 @@ class RuntimeView:
                 row["caution"] = (row.get("caution", "") + "; " if row.get("caution") else "") + (
                     "measure guidance has no semantic basis signature; revalidate before use"
                 )
+            aggregation_signature = row.get("aggregation_guidance_signature")
+            has_aggregation_advice = bool(
+                row.get("aggregate_first")
+                or isinstance(row.get("aggregation_safety"), dict)
+                and row["aggregation_safety"].get("recommended_preaggregation")
+            )
+            expected_aggregation_signature = measure_guidance_signature(
+                row.get("source", ""),
+                row.get("target", ""),
+                self._semantic.get("entities", {}),
+                self._object_overrides(),
+            )
+            if has_aggregation_advice and aggregation_signature != expected_aggregation_signature:
+                row["aggregate_first"] = None
+                row["recommended_preaggregation"] = None
+                row["aggregation_safety"] = {
+                    "status": "stale",
+                    "recommended_preaggregation": None,
+                    "measure_specific_safety": "not_established",
+                    "reason": "semantic basis changed; refresh relationship guidance before use",
+                }
             if row.get("verdict") not in {
                 "accepted",
                 "warning_many_to_many",

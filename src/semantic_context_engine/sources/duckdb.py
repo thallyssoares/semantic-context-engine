@@ -176,6 +176,8 @@ class DuckDBSource(Source):
             semistructured_profile=True,
             hierarchy_aggregate=True,
             relationship_key_transforms=True,
+            bounded_sampling=True,
+            column_statistics=True,
         )
 
     def allowlist(self) -> Tuple[str, ...]:
@@ -629,6 +631,110 @@ class DuckDBSource(Source):
             "max_depth": max_depth,
             "limitations": ["bounded_json_paths", "leaf_values_not_returned"],
         }
+
+    def sample_values(
+        self,
+        structural,
+        columns: list[str],
+        *,
+        mode: str,
+        max_rows: int,
+        max_values: int,
+        max_queries: int,
+    ) -> dict:
+        """Return explicitly selected values for transient prompt context only.
+
+        Callers must enforce a column allowlist and redact before model use.
+        Sampling is never persisted by this adapter. Each SELECT is bounded by
+        LIMIT; the method reports its exact statement count.
+        """
+        if structural.key not in self._objects or structural.key not in self._resolved:
+            self.describe(structural.key)
+        if mode not in {"rows", "distinct"}:
+            raise ValueError("Unsupported sample mode")
+        if not columns or len(columns) > 32 or len(set(columns)) != len(columns):
+            raise ValueError("Sampling requires 1 to 32 unique columns")
+        if any(column not in structural.columns for column in columns):
+            raise ValueError("Sampling references a missing structural column")
+        if not 0 <= max_rows <= 100 or not 0 <= max_values <= 100:
+            raise ValueError("Sampling limits are outside supported bounds")
+        required_queries = 1 if mode == "rows" else len(columns)
+        if isinstance(max_queries, bool) or max_queries < required_queries:
+            raise ValueError("Sampling query budget is insufficient")
+        catalog, schema, table = self._resolved[structural.key]
+
+        def ident(value: str) -> str:
+            return '"' + value.replace('"', '""') + '"'
+
+        table_sql = ".".join(ident(part) for part in (catalog, schema, table) if part)
+        queries = 0
+        values: Any
+        if mode == "rows":
+            limit = max_rows
+            query = (
+                f"SELECT {', '.join(ident(column) for column in columns)} "
+                f"FROM {table_sql} LIMIT {limit}"
+            )
+            from sqlglot import exp, parse
+
+            parsed = parse(query, read="duckdb")
+            if len(parsed) != 1 or not isinstance(parsed[0], exp.Select):
+                raise ValueError("Generated sampling query is invalid")
+            queries = 1
+            rows = self.connection.execute(query).fetchmany(limit)
+            values = [dict(zip(columns, row, strict=True)) for row in rows]
+        else:
+            values = {}
+            from sqlglot import exp, parse
+
+            for column in columns:
+                query = (
+                    f"SELECT DISTINCT {ident(column)} FROM {table_sql} "
+                    f"WHERE {ident(column)} IS NOT NULL LIMIT {max_values}"
+                )
+                parsed = parse(query, read="duckdb")
+                if len(parsed) != 1 or not isinstance(parsed[0], exp.Select):
+                    raise ValueError("Generated sampling query is invalid")
+                queries += 1
+                values[column] = [row[0] for row in self.connection.execute(query).fetchall()]
+        return {"status": "sampled", "mode": mode, "values": values, "query_count": queries}
+
+    def profile_column_statistics(self, structural, columns: list[str]) -> dict:
+        """Return bounded aggregate counts only; no profile values leave DuckDB."""
+        if structural.key not in self._objects or structural.key not in self._resolved:
+            self.describe(structural.key)
+        if not columns or len(columns) > 32 or len(set(columns)) != len(columns):
+            raise ValueError("Profiling requires 1 to 32 unique columns")
+        if any(column not in structural.columns for column in columns):
+            raise ValueError("Profiling references a missing structural column")
+        catalog, schema, table = self._resolved[structural.key]
+
+        def ident(value: str) -> str:
+            return '"' + value.replace('"', '""') + '"'
+
+        table_sql = ".".join(ident(part) for part in (catalog, schema, table) if part)
+        projections = ["COUNT(*) AS row_count"]
+        for index, column in enumerate(columns):
+            col = ident(column)
+            projections.extend(
+                [f"COUNT({col}) AS non_null_{index}", f"COUNT(DISTINCT {col}) AS distinct_{index}"]
+            )
+        query = f"SELECT {', '.join(projections)} FROM {table_sql}"
+        from sqlglot import exp, parse
+
+        statements = parse(query, read="duckdb")
+        if len(statements) != 1 or not isinstance(statements[0], exp.Select):
+            raise ValueError("Generated profile query is invalid")
+        row = self.connection.execute(query).fetchone()
+        statistics = {
+            column: {
+                "rows": int(row[0]),
+                "non_null": int(row[1 + index * 2]),
+                "distinct": int(row[2 + index * 2]),
+            }
+            for index, column in enumerate(columns)
+        }
+        return {"status": "measured", "statistics": statistics, "query_count": 1}
 
     def hierarchy_dependency(self, structural, parent_column: str, child_column: str) -> dict:
         """Measure child -> parent functional dependency using aggregate counts only."""

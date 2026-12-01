@@ -18,7 +18,7 @@ jobs:
       - name: Install test dependencies and declared runtime floors
         run: >-
           python -m pip install --upgrade pip &&
-          python -m pip install '.[dev,duckdb]' build==1.3.0 twine==6.2.0 &&
+          python -m pip install '.[duckdb]' pytest==8.4.2 build==1.3.0 twine==6.2.0 &&
           python -m pip install --upgrade --force-reinstall 'pydantic==2.0.0' 'sqlglot==30.0.0' 'PyYAML==6.0'
       - name: Verify minimum dependency versions
         run: python -c 'import pydantic, sqlglot, yaml; assert pydantic.__version__ == "2.0", pydantic.__version__; assert sqlglot.__version__ == "30.0.0", sqlglot.__version__; assert yaml.__version__ == "6.0", yaml.__version__'
@@ -66,7 +66,7 @@ jobs:
           "$RUNNER_TEMP/venv-wheel/bin/python" -m pip install "$wheel" 'duckdb>=1.0'
           "$RUNNER_TEMP/venv-sdist/bin/python" -m pip install "$sdist" 'duckdb>=1.0'
           cd "$RUNNER_TEMP/consumer-core"
-          "$RUNNER_TEMP/venv-core/bin/python" -I -c 'import importlib.util, pathlib, sys; s=importlib.util.find_spec("semantic_context_engine"); assert pathlib.Path(s.origin).is_relative_to(pathlib.Path(sys.prefix)), s.origin; assert importlib.util.find_spec("duckdb") is None; assert importlib.util.find_spec("openai") is None; from importlib.resources import files; assert files("semantic_context_engine").joinpath("instructions/semantic_catalog.md").is_file(); from semantic_context_engine import MemoryStorage, load_view; assert load_view(MemoryStorage(), "core_smoke").as_tool()()["status"] == "unavailable"'
+          "$RUNNER_TEMP/venv-core/bin/python" -I -c 'import importlib.util, pathlib, sys; s=importlib.util.find_spec("semantic_context_engine"); assert pathlib.Path(s.origin).is_relative_to(pathlib.Path(sys.prefix)), s.origin; assert importlib.util.find_spec("duckdb") is None; assert importlib.util.find_spec("langchain_core") is None; from importlib.resources import files; assert files("semantic_context_engine").joinpath("instructions/semantic_catalog.md").is_file(); from semantic_context_engine import MemoryStorage, load_view; assert load_view(MemoryStorage(), "core_smoke").as_tool()()["status"] == "unavailable"'
           "$RUNNER_TEMP/venv-core/bin/semantic" --help
           cd "$RUNNER_TEMP/consumer-wheel"
           "$RUNNER_TEMP/venv-wheel/bin/python" -I -c 'import importlib.util, pathlib, sys; s=importlib.util.find_spec("semantic_context_engine"); assert pathlib.Path(s.origin).is_relative_to(pathlib.Path(sys.prefix)), s.origin'
@@ -78,6 +78,6 @@ jobs:
           "$RUNNER_TEMP/venv-sdist/bin/semantic" --help
           "$RUNNER_TEMP/venv-sdist/bin/python" -c 'import duckdb, semantic_context_engine; from importlib.resources import files; p=files("semantic_context_engine").joinpath("instructions/semantic_catalog.md"); assert p.is_file() and p.read_text(encoding="utf-8").strip(); from semantic_context_engine import append_tool_instructions; assert "Use the semantic catalog tool" in append_tool_instructions("system", tool_enabled=True); c=duckdb.connect(":memory:"); c.execute("select 1").fetchone(); c.close()'
           "$RUNNER_TEMP/venv-sdist/bin/python" -I vertical.py
-          python -m venv "$RUNNER_TEMP/venv-openai"
-          "$RUNNER_TEMP/venv-openai/bin/python" -m pip install "${wheel}[openai]"
-          "$RUNNER_TEMP/venv-openai/bin/python" -I -c 'import importlib.util, pathlib, sys; from openai import OpenAI; from semantic_context_engine.openai_adapter import OpenAIStructuredLLM; origin=pathlib.Path(importlib.util.find_spec("semantic_context_engine").origin); assert origin.is_relative_to(pathlib.Path(sys.prefix)), origin; adapter=OpenAIStructuredLLM("test-model", client=OpenAI(api_key="synthetic-no-call", max_retries=0)); assert adapter.provider_name == "openai"'
+          python -m venv "$RUNNER_TEMP/venv-langchain"
+          "$RUNNER_TEMP/venv-langchain/bin/python" -m pip install "${wheel}[langchain]"
+          "$RUNNER_TEMP/venv-langchain/bin/python" -I -c 'import importlib.util, pathlib, sys; from langchain_core.language_models.chat_models import BaseChatModel; from semantic_context_engine.integrations.langchain import LangChainStructuredLLM; origin=pathlib.Path(importlib.util.find_spec("semantic_context_engine").origin); assert origin.is_relative_to(pathlib.Path(sys.prefix)), origin; assert BaseChatModel and LangChainStructuredLLM'

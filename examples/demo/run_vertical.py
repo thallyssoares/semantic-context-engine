@@ -173,9 +173,12 @@ def run_demo(storage_root: str | None = None) -> dict:
     target_gold = connection.execute(
         "SELECT sum(target), (SELECT sum(t.target) FROM sales s JOIN monthly_targets t "
         "ON date_trunc('month', s.day) = t.month AND s.store_id = t.store_id), "
+        "(SELECT sum(t.target) FROM (SELECT date_trunc('month', day) AS month, store_id, "
+        "sum(revenue) AS revenue FROM sales GROUP BY 1, 2) s JOIN monthly_targets t "
+        "ON s.month = t.month AND s.store_id = t.store_id), "
         "(SELECT sum(target) FROM monthly_targets) FROM monthly_targets"
     ).fetchone()
-    assert target_gold == (400, 700, 400), target_gold
+    assert target_gold == (400, 700, 400, 400), target_gold
     event_gold = connection.execute(
         "SELECT count(*) FROM events e JOIN sales s "
         "ON e.event_type = 'ruptura' "
@@ -393,6 +396,7 @@ def run_demo(storage_root: str | None = None) -> dict:
         "naive_mean_of_rates": 40,
         "target_naive_join": int(target_gold[1]),
         "target_preaggregated": int(target_gold[2]),
+        "target_reference": int(target_gold[3]),
         "event_temporal_join_rows": event_gold,
         "sales_grain": sales_entity["grain"],
         "profile_status": profile["status"],

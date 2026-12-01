@@ -13,6 +13,7 @@ def test_synthetic_vertical_demo(tmp_path):
     assert result["naive_mean_of_rates"] == 40
     assert result["target_naive_join"] == 700
     assert result["target_preaggregated"] == 400
+    assert result["target_reference"] == 400
     assert result["event_temporal_join_rows"] == 4
     assert result["verified_hierarchy_count"] > 0
     assert result["temporal_relation_validated"] is True

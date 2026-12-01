@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 
 from semantic_context_engine.config import SemanticConfig
 from semantic_context_engine.registry import Registry
@@ -22,9 +22,20 @@ class SemanticEngine:
         registry: Registry | None = None,
         source: Source | None = None,
         llm: StructuredLLM | None = None,
+        *,
+        enrichment_llm: StructuredLLM | None = None,
+        relations_llm: StructuredLLM | None | bool = None,
+        sample_transform: Callable[[str, str, object], object] | None = None,
     ):
         self.config = config
         self.llm = llm
+        self.enrichment_llm = enrichment_llm if enrichment_llm is not None else llm
+        # False explicitly selects deterministic-only relationship compilation.
+        selected_relations_llm = llm if relations_llm is None else relations_llm
+        if selected_relations_llm is True:
+            raise TypeError("relations_llm must be a StructuredLLM, None, or False")
+        self.relations_llm = None if selected_relations_llm is False else selected_relations_llm
+        self.sample_transform = sample_transform
         from semantic_context_engine.composition import compose_components
 
         self.source, self._registry = compose_components(config, registry=registry, source=source)
@@ -78,7 +89,10 @@ class SemanticEngine:
             enrich = True
 
         semantic_state = SemanticPipeline(
-            config=self.config, source=self.source, llm=self.llm
+            config=self.config,
+            source=self.source,
+            llm=self.enrichment_llm,
+            sample_transform=self.sample_transform,
         ).process(
             registry,
             baseline,
@@ -97,7 +111,7 @@ class SemanticEngine:
         enrichment_report = semantic_state["enrichment_report"]
         report = semantic_state["report"]
         relation_state = RelationPipeline(
-            config=self.config, source=self.source, llm=self.llm
+            config=self.config, source=self.source, llm=self.relations_llm
         ).process(
             registry,
             baseline,

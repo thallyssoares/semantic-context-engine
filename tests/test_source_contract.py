@@ -34,6 +34,8 @@ def test_source_protocol_exposes_conservative_capabilities_and_dialect():
             semistructured_profile=True,
             hierarchy_aggregate=True,
             relationship_key_transforms=True,
+            bounded_sampling=True,
+            column_statistics=True,
         )
         assert isinstance(source, GrainAggregateSource)
         assert isinstance(source, RelationshipAggregateSource)

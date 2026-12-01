@@ -116,6 +116,20 @@ class SemanticConfig:
                 "enrichment.discriminator_query_budget_per_object must be an integer from 0 to 64"
             )
         self.discriminator_query_budget = discriminator_budget
+        self.sampling = enrichment_cfg.get("sampling", {})
+        if not isinstance(self.sampling, dict):
+            raise ValueError("enrichment.sampling must be a mapping")
+        self.sampling_enabled = self.sampling.get("enabled", False)
+        self.sampling_mode = self.sampling.get("mode", "rows")
+        self.sampling_max_rows = self.sampling.get("max_rows_per_object", 5)
+        self.sampling_max_values = self.sampling.get("max_values_per_column", 5)
+        self.sampling_max_payload_bytes = self.sampling.get("max_payload_bytes", 8192)
+        self.sampling_max_value_bytes = self.sampling.get("max_value_bytes", 256)
+        self.sampling_max_queries = self.sampling.get("max_queries_per_run", 0)
+        self.sampling_allowed_columns = self.sampling.get("allowed_columns", {})
+        self.profiling = enrichment_cfg.get("profiling", {})
+        if not isinstance(self.profiling, dict):
+            raise ValueError("enrichment.profiling must be a mapping")
         relations_cfg = raw.get("relations", {})
         if not isinstance(relations_cfg, dict):
             raise ValueError("Configuration relations must be a mapping")

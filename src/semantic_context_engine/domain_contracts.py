@@ -23,6 +23,8 @@ class SourceCapabilitiesContract(BaseModel):
     semistructured_profile: bool = False
     hierarchy_aggregate: bool = False
     relationship_key_transforms: bool = False
+    bounded_sampling: bool = False
+    column_statistics: bool = False
 
 
 class SyncReportContract(BaseModel):
@@ -135,12 +137,33 @@ class SourceConfigContract(BaseModel):
     objects: list[AllowlistedObjectContract] | None = None
 
 
+class SamplingConfigContract(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: StrictBool = False
+    mode: Literal["rows", "distinct"] = "rows"
+    max_rows_per_object: StrictInt = Field(default=5, ge=0, le=100)
+    max_values_per_column: StrictInt = Field(default=5, ge=0, le=100)
+    max_payload_bytes: StrictInt = Field(default=8192, ge=0, le=65536)
+    max_value_bytes: StrictInt = Field(default=256, ge=1, le=4096)
+    max_queries_per_run: StrictInt = Field(default=0, ge=0, le=100)
+    allowed_columns: dict[str, list[StrictStr]] = Field(default_factory=dict)
+
+
+class ProfilingConfigContract(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: StrictBool = False
+    max_queries_per_run: StrictInt = Field(default=0, ge=0, le=100)
+    allowed_columns: dict[str, list[StrictStr]] = Field(default_factory=dict)
+
+
 class EnrichmentConfigContract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     query_budget_per_object: StrictInt = Field(default=2, ge=0)
     hierarchy_query_budget_per_object: StrictInt = Field(default=0, ge=0, le=64)
     formula_query_budget_per_object: StrictInt = Field(default=4, ge=0, le=64)
     discriminator_query_budget_per_object: StrictInt = Field(default=0, ge=0, le=64)
+    profiling: ProfilingConfigContract = Field(default_factory=ProfilingConfigContract)
+    sampling: SamplingConfigContract = Field(default_factory=SamplingConfigContract)
 
 
 class RelationsConfigContract(BaseModel):
@@ -235,3 +258,5 @@ class SemanticArtifactContract(BaseModel):
     relationship_work: dict[str, RelationshipWorkContract] = Field(default_factory=dict)
     relation_pair_cursor: StrictStr | None = None
     semantic_pending: list[StrictStr] = Field(default_factory=list)
+    relationship_semantic_signatures: dict[StrictStr, StrictStr] = Field(default_factory=dict)
+    relationship_provenance: dict[StrictStr, StrictStr] = Field(default_factory=dict)

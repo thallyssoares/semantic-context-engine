@@ -219,12 +219,12 @@ def test_reused_metrics_refresh_guidance_for_semantics_and_human_overrides(tmp_p
             return {
                 "source_match_rate": 1.0,
                 "target_match_rate": 1.0,
-                "fanout": 1.0,
-                "source_fanout": 1.0,
+                "fanout": 2.0,
+                "source_fanout": 2.0,
                 "target_fanout": 1.0,
                 "source_side_preserved": True,
                 "target_side_preserved": True,
-                "cardinality": "1:1",
+                "cardinality": "N:1",
             }
 
     source = CountedMetricsSource()
@@ -250,6 +250,8 @@ def test_reused_metrics_refresh_guidance_for_semantics_and_human_overrides(tmp_p
     first_relation = next(
         item for item in first_semantic["relationships"] if item.get("type") == "join"
     )
+    assert first_relation["aggregate_first"] == "fact", first_relation
+    assert first_relation["aggregation_safety"]["status"] == "conditional"
     first_guidance = {item["column"]: item for item in first_relation["measure_guidance"]}
     assert first_guidance["amount"]["status"] == "conditional"
     assert first_guidance["rate"]["operands"] == ["sum_num", "sum_den"]
@@ -337,6 +339,10 @@ def test_reused_metrics_refresh_guidance_for_semantics_and_human_overrides(tmp_p
     assert stale_row["orientacao_medidas"] == []
     assert stale_row["orientacao_medidas_status"] == "stale"
     assert "stale" in stale_row["cuidado"]
+    assert stale_row["agregar_antes"] is None
+    assert stale_row["aggregation_safety"]["status"] == "stale"
+    assert stale_row["aggregation_safety"]["recommended_preaggregation"] is None
+    assert source.calls == 1, "runtime freshness checks must not query measured relationship SQL"
 
     latest = registry.load_active()
     third_snapshot = StructuralSnapshot("g3", objects=objects)
