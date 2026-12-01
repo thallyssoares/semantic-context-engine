@@ -11,14 +11,14 @@ import json
 import sys
 from collections import Counter
 from decimal import Decimal
+from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Callable, Type
+from typing import Any, Callable
 
 import duckdb
 
 from semantic_context_engine import MemoryStorage, Registry, SemanticEngine, load_view
 from semantic_context_engine.config import SemanticConfig
-from semantic_context_engine.errors import ProviderPermanentError
 from semantic_context_engine.sources.duckdb import DuckDBSource
 
 try:
@@ -41,27 +41,22 @@ def _as_structured_llm(model: Any) -> Any:
     3) Core ``StructuredLLM`` protocol (has ``.generate``) → return unchanged.
     4) Everything else → explicit ``TypeError``.
 
-    The ``langchain_core`` import is guarded; when the extra is absent the check
-    falls through to step 3 (core protocol) or step 4 (explicit error), never
-    raising ``ImportError``.
+    When the optional package is absent, core protocol objects still work. If
+    it is installed but its imports are broken, the original import error is
+    surfaced rather than silently treating that object as a core model.
     """
     if model is None or model is False:
         return model
 
-    # 2) LangChain bridge – best‑effort, guarded import.
-    try:
+    # Prefer the explicit bridge when the optional dependency is installed.
+    # Only package absence is optional; broken imports must remain visible.
+    if find_spec("langchain_core") is not None:
         from langchain_core.language_models.chat_models import BaseChatModel  # type: ignore
 
         if isinstance(model, BaseChatModel):
             from semantic_context_engine.integrations.langchain import LangChainStructuredLLM  # type: ignore
 
             return LangChainStructuredLLM(model)
-    except ImportError:
-        # langchain_core not installed – fall through to core protocol below.
-        pass
-    except Exception as exc:
-        # Re‑raise unexpected import/build errors so they are not silently swallowed.
-        raise
 
     # 3) Core StructuredLLM protocol (has ``.generate``, ``model_name``,
     #    ``prompt_version``) → return unchanged.
