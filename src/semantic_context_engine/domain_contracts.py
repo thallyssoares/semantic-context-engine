@@ -88,6 +88,7 @@ class StageExecutionEventContract(BaseModel):
         "families",
         "synthesis",
         "grain_correction",
+        "persistence",
         "relations",
         "publication",
         "unknown_stage",

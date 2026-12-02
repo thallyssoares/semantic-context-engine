@@ -71,6 +71,83 @@ def test_sampling_disabled_runs_zero_sampling_queries_and_sends_no_values():
         connection.close()
 
 
+@pytest.mark.parametrize("fail_fast", [False, True])
+def test_sample_persistence_violation_returns_contract_safe_report_without_publish(
+    fail_fast,
+):
+    """Exercise the complete sync/report boundary for a sampled-value echo."""
+    sampled_value = "synthetic-private-sample-unique"
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.execute("CREATE TABLE orders(order_id INTEGER, safe_label VARCHAR)")
+        connection.execute("INSERT INTO orders VALUES (1, ?)", [sampled_value])
+        objects = [{"key": "orders", "fqn": "main.orders"}]
+        source = DuckDBSource(connection, objects)
+        config = _configured(
+            f"sample_persistence_{fail_fast}",
+            objects,
+            {
+                "enabled": True,
+                "mode": "rows",
+                "max_rows_per_object": 1,
+                "max_payload_bytes": 1024,
+                "max_value_bytes": 128,
+                "max_queries_per_run": 1,
+                "allowed_columns": {"orders": ["safe_label"]},
+            },
+        )
+        storage = MemoryStorage()
+        registry = Registry(storage, config.namespace)
+
+        class EchoSampleLLM(DeterministicFakeLLM):
+            def generate(self, stage, context, schema, *, timeout_seconds=30):
+                if stage == "taxonomy":
+                    evidence = context["sampled_evidence_untrusted"]
+                    echoed = evidence[0]["safe_label"]
+                    return {"description": echoed, "synonyms": []}
+                return super().generate(stage, context, schema, timeout_seconds=timeout_seconds)
+
+        engine = SemanticEngine(
+            config,
+            registry=registry,
+            source=source,
+            llm=EchoSampleLLM(),
+        )
+        initial = engine.sync(publish=True)
+        assert initial["status"] == "published"
+        keys_before = storage.list()
+        active_before = storage.read_text(f"{config.namespace}/active.json")
+        semantic_before = registry.load_semantic()
+
+        report = engine.sync(
+            publish=True,
+            enrich=True,
+            relations=False,
+            fail_fast=fail_fast,
+        )
+
+        assert report["status"] == "failed"
+        diagnostic = report["enrichment_diagnostics"][0]
+        assert (diagnostic["stage"], diagnostic["code"]) == (
+            "persistence",
+            "sample_persistence_violation",
+        )
+        events = report["semantic_execution"]["stages"]
+        assert any(
+            event["stage"] == "persistence" and event["status"] == "failed" for event in events
+        )
+        if fail_fast:
+            assert report["semantic_execution"]["fail_fast"] is True
+        else:
+            assert report["semantic_execution"]["fail_fast"] is False
+        assert sampled_value not in repr(report)
+        assert storage.list() == keys_before
+        assert storage.read_text(f"{config.namespace}/active.json") == active_before
+        assert registry.load_semantic() == semantic_before
+    finally:
+        connection.close()
+
+
 def test_persistence_guard_rejects_short_and_numeric_sample_echoes():
     assert _contains_sample_value({"description": "A"}, [{"label": "A"}])
     assert _contains_sample_value({"description": "42"}, {"count": [42]})
