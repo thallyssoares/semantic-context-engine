@@ -332,19 +332,6 @@ def test_non_fail_fast_collects_semantic_diagnostics_without_partial_publish():
             [
                 {
                     "name": "DATA",
-                    "family": "sales",
-                    "role": "sensitive-role-marker",
-                    "description": "safe",
-                    "recompute_from": [],
-                    "evidence": "synthetic",
-                }
-            ],
-            "invalid_role",
-        ),
-        (
-            [
-                {
-                    "name": "DATA",
                     "family": "",
                     "role": "dimension",
                     "description": "safe",
@@ -385,6 +372,49 @@ def test_semantic_diagnostics_classify_invalid_model_candidates(columns, expecte
         assert diagnostic["expected_columns"] == 5
         assert diagnostic["classified_columns"] == 0
         assert diagnostic["invalid_count"] == 5
+
+
+def test_unsupported_family_role_is_rejected_by_schema_without_leaking_value():
+    cfg = SemanticConfig(
+        {
+            "namespace": "role-schema-diagnostic",
+            "source": {"type": "fake"},
+            "storage": {"uri": "memory://"},
+            "objects": [{"key": "vendas_diarias", "fqn": "DEMO.GOLD.VW_VENDAS_DIARIAS"}],
+        }
+    )
+    storage = MemoryStorage()
+    llm = DeterministicFakeLLM(
+        {
+            "families": {
+                "columns": [
+                    {
+                        "name": "DATA",
+                        "family": "sales",
+                        "role": "sensitive-role-marker",
+                        "description": "safe",
+                        "recompute_from": [],
+                        "evidence": "synthetic",
+                    }
+                ]
+            }
+        }
+    )
+    report = SemanticEngine(
+        cfg,
+        registry=Registry(storage, cfg.namespace),
+        source=FakeSource(),
+        llm=llm,
+    ).sync(enrich=True, fail_fast=True)
+
+    assert report["status"] == "failed"
+    assert llm.calls == ["taxonomy", "families", "families"]
+    diagnostic = report["enrichment_diagnostics"][-1]
+    assert diagnostic["stage"] == "families"
+    assert diagnostic["category"] == "pydantic_schema_validation_failure"
+    assert diagnostic["code"] == "schema_validation_failed"
+    assert "sensitive-role-marker" not in repr(report)
+    assert storage.list() == []
 
 
 def test_invalid_formula_reference_is_reported_as_semantic_validation():

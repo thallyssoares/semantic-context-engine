@@ -32,10 +32,22 @@ class TaxonomyOutput(_StrictModel):
     synonyms: list[str]
 
 
+ColumnRole = Literal[
+    "dimension",
+    "id",
+    "date",
+    "additive_measure",
+    "non_additive_measure",
+    "flag",
+    "text",
+    "technical",
+]
+
+
 class FamilyColumnOutput(_StrictModel):
     name: str
     family: str
-    role: str
+    role: ColumnRole
     description: str
     recompute_from: list[str]
     evidence: str

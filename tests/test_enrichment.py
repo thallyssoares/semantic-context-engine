@@ -278,10 +278,20 @@ def test_family_output_keeps_recompute_candidates_optional_for_legacy_structured
         conn.close()
 
 
-def test_diagnostic_phase_keeps_original_family_role_schema():
+def test_family_role_schema_enumerates_supported_roles():
     schema = FamilyColumnOutput.model_json_schema()
     role_schema = schema["properties"]["role"]
     assert role_schema["type"] == "string"
+    assert role_schema["enum"] == [
+        "dimension",
+        "id",
+        "date",
+        "additive_measure",
+        "non_additive_measure",
+        "flag",
+        "text",
+        "technical",
+    ]
     assert "role" in schema["required"]
 
 
