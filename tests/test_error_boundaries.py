@@ -3,6 +3,7 @@ import pytest
 from semantic_context_engine.config import SemanticConfig
 from semantic_context_engine.engine import SemanticEngine
 from semantic_context_engine.errors import (
+    ProviderDiagnosticError,
     ProviderError,
     SourceError,
     StorageError,
@@ -56,7 +57,27 @@ def test_provider_failure_has_chained_cause_without_exposing_provider_text():
         _generate(provider, "taxonomy", {}, {})
     assert isinstance(raised.value.__cause__, RuntimeError)
     assert provider.calls == 2
+    assert raised.value.category == "internal_error"
+    assert raised.value.code == "unexpected_provider_error"
     assert SECRET in str(raised.value.__cause__)
+    assert SECRET not in str(raised.value)
+
+
+def test_transport_failure_has_safe_category_and_bounded_attempts():
+    class BrokenTransport:
+        calls = 0
+
+        def generate(self, stage, context, schema, *, timeout_seconds):
+            self.calls += 1
+            raise OSError(SECRET)
+
+    provider = BrokenTransport()
+    with pytest.raises(ProviderDiagnosticError) as raised:
+        _generate(provider, "taxonomy", {}, {})
+    assert provider.calls == 2
+    assert raised.value.category == "transport_failure"
+    assert raised.value.code == "transport_error"
+    assert raised.value.attempts == 2
     assert SECRET not in str(raised.value)
 
 
@@ -80,6 +101,26 @@ def test_structured_llm_passes_transport_timeout_and_retries_are_bounded():
     assert provider.calls == 2 and provider.timeouts == [30, 30]
 
 
+def test_retry_succeeds_when_adapter_retry_counter_is_read_only():
+    class ReadOnlyRetryProvider:
+        calls = 0
+
+        @property
+        def retry_count(self):
+            return 0
+
+        def generate(self, stage, context, schema, *, timeout_seconds):
+            self.calls += 1
+            if self.calls == 1:
+                raise OSError("temporary synthetic transport failure")
+            return {"description": "ok", "synonyms": []}
+
+    provider = ReadOnlyRetryProvider()
+    result = _generate(provider, "taxonomy", {}, {})
+    assert provider.calls == 2
+    assert result["description"] == "ok"
+
+
 def test_structured_llm_retries_malformed_output_then_fails_safely():
     class MalformedProvider:
         calls = 0
@@ -93,7 +134,295 @@ def test_structured_llm_retries_malformed_output_then_fails_safely():
         _generate(provider, "taxonomy", {}, {})
     assert provider.calls == 2
     assert isinstance(raised.value.__cause__, Exception)
+    assert raised.value.category == "pydantic_schema_validation_failure"
+    assert raised.value.code == "schema_validation_failed"
+    assert raised.value.attempts == 2
     assert SECRET not in str(raised.value)
+
+
+def test_typed_provider_diagnostic_preserves_safe_http_and_attempt_count():
+    class Unauthorized:
+        calls = 0
+
+        def generate(self, stage, context, schema, *, timeout_seconds):
+            self.calls += 1
+            raise ProviderDiagnosticError(
+                stage,
+                "provider_authentication",
+                "authentication_rejected",
+                retryable=False,
+                http_status=401,
+            )
+
+    provider = Unauthorized()
+    with pytest.raises(ProviderDiagnosticError) as raised:
+        _generate(provider, "taxonomy", {}, {})
+    assert provider.calls == 1
+    assert raised.value.to_diagnostic("object") == {
+        "object": "object",
+        "stage": "taxonomy",
+        "category": "provider_authentication",
+        "code": "authentication_rejected",
+        "retryable": False,
+        "attempts": 1,
+        "http_status": 401,
+    }
+
+
+def test_fail_fast_stops_semantic_stage_and_preserves_active_artifacts():
+    storage = MemoryStorage()
+    objects = [
+        {
+            "key": f"table_{index}",
+            "fqn": f"SYNTHETIC.PUBLIC.TABLE_{index}",
+        }
+        for index in range(6)
+    ]
+    warehouse = {
+        item["key"]: {
+            **item,
+            "object_type": "TABLE",
+            "description": None,
+            "hint": None,
+            "table_comment": None,
+            "columns": {"ID": "INTEGER", "AMOUNT": "DOUBLE"},
+            "ddl_raw": "",
+            "dependencies": None,
+            "variant_discriminators": None,
+        }
+        for item in objects
+    }
+    cfg = SemanticConfig(
+        {
+            "namespace": "fail-fast-diagnostic",
+            "source": {"type": "fake"},
+            "storage": {"uri": "memory://"},
+            "objects": objects,
+        }
+    )
+    registry = Registry(storage, cfg.namespace)
+    engine = SemanticEngine(cfg, registry=registry, source=FakeSource(warehouse))
+    first = engine.sync(publish=True)
+    keys_before = storage.list()
+    active_before = storage.read_text(f"{cfg.namespace}/active.json")
+
+    class FamiliesFailureLLM:
+        calls = []
+
+        def generate(self, stage, context, schema, *, timeout_seconds):
+            self.calls.append(stage)
+            if stage == "taxonomy":
+                return {"description": "Synthetic object metadata", "synonyms": []}
+            if stage == "families":
+                return {
+                    "columns": [
+                        {
+                            "name": "unapproved-model-column",
+                            "family": "measure",
+                            "role": "dimension",
+                            "description": "synthetic",
+                            "recompute_from": [],
+                            "evidence": "synthetic",
+                        }
+                    ]
+                }
+            raise AssertionError(f"Unexpected stage: {stage}")
+
+    llm = FamiliesFailureLLM()
+    engine.enrichment_llm = llm
+
+    report = engine.sync(publish=True, enrich=True, relations=True, fail_fast=True)
+
+    assert first["status"] == "published"
+    assert report["status"] == "failed"
+    assert llm.calls == ["taxonomy", "families"]
+    assert len(report["enrichment_diagnostics"]) == 1
+    diagnostic = report["enrichment_diagnostics"][0]
+    assert (diagnostic["stage"], diagnostic["category"], diagnostic["code"]) == (
+        "families",
+        "semantic_validation",
+        "unknown_column",
+    )
+    assert diagnostic["telemetry"]["adapter_invocation_count"] == 2
+    events = report["semantic_execution"]["stages"]
+    failed_object = next(event["object"] for event in events if event["status"] == "failed")
+    assert all(
+        event["status"] == "unattempted"
+        for event in events
+        if event["object"] in {item["key"] for item in objects} and event["object"] != failed_object
+    )
+    assert {
+        (event["stage"], event["status"])
+        for event in events
+        if event["stage"] in {"relations", "publication"}
+    } == {("relations", "skipped"), ("publication", "skipped")}
+    assert storage.list() == keys_before
+    assert storage.read_text(f"{cfg.namespace}/active.json") == active_before
+    assert registry.load_semantic() == {}
+
+
+def test_non_fail_fast_collects_semantic_diagnostics_without_partial_publish():
+    storage = MemoryStorage()
+    cfg = SemanticConfig(
+        {
+            "namespace": "collect-diagnostics",
+            "source": {"type": "fake"},
+            "storage": {"uri": "memory://"},
+            "objects": [
+                {"key": "vendas_diarias", "fqn": "DEMO.GOLD.VW_VENDAS_DIARIAS"},
+                {"key": "lojas", "fqn": "DEMO.GOLD.VW_LOJAS"},
+            ],
+        }
+    )
+    registry = Registry(storage, cfg.namespace)
+    engine = SemanticEngine(cfg, registry=registry, source=FakeSource())
+    engine.sync(publish=True)
+    keys_before = storage.list()
+    llm = DeterministicFakeLLM({"taxonomy": {"description": "", "synonyms": []}})
+    engine.enrichment_llm = llm
+
+    report = engine.sync(publish=True, enrich=True)
+
+    assert report["status"] == "failed"
+    assert llm.calls == ["taxonomy", "taxonomy"]
+    assert len(report["enrichment_diagnostics"]) == 2
+    assert storage.list() == keys_before
+    assert registry.load_semantic() == {}
+
+
+@pytest.mark.parametrize(
+    ("columns", "expected_code"),
+    [
+        ([], "missing_columns"),
+        (
+            [
+                {
+                    "name": SECRET,
+                    "family": "sales",
+                    "role": "dimension",
+                    "description": "safe",
+                    "recompute_from": [],
+                    "evidence": "synthetic",
+                }
+            ],
+            "unknown_column",
+        ),
+        (
+            [
+                {
+                    "name": "DATA",
+                    "family": "sales",
+                    "role": "dimension",
+                    "description": "safe",
+                    "recompute_from": [],
+                    "evidence": "synthetic",
+                },
+                {
+                    "name": "DATA",
+                    "family": "sales",
+                    "role": "dimension",
+                    "description": "safe",
+                    "recompute_from": [],
+                    "evidence": "synthetic",
+                },
+            ],
+            "duplicate_column",
+        ),
+        (
+            [
+                {
+                    "name": "DATA",
+                    "family": "sales",
+                    "role": "sensitive-role-marker",
+                    "description": "safe",
+                    "recompute_from": [],
+                    "evidence": "synthetic",
+                }
+            ],
+            "invalid_role",
+        ),
+        (
+            [
+                {
+                    "name": "DATA",
+                    "family": "",
+                    "role": "dimension",
+                    "description": "safe",
+                    "recompute_from": [],
+                    "evidence": "synthetic",
+                }
+            ],
+            "empty_family",
+        ),
+    ],
+)
+def test_semantic_diagnostics_classify_invalid_model_candidates(columns, expected_code):
+    cfg = SemanticConfig(
+        {
+            "namespace": "diagnostic-cases",
+            "source": {"type": "fake"},
+            "storage": {"uri": "memory://"},
+            "objects": [{"key": "vendas_diarias", "fqn": "DEMO.GOLD.VW_VENDAS_DIARIAS"}],
+        }
+    )
+    storage = MemoryStorage()
+    llm = DeterministicFakeLLM({"families": {"columns": columns}})
+    report = SemanticEngine(
+        cfg,
+        registry=Registry(storage, cfg.namespace),
+        source=FakeSource(),
+        llm=llm,
+    ).sync(enrich=True, fail_fast=True)
+    assert report["status"] == "failed"
+    diagnostic = report["enrichment_diagnostics"][0]
+    assert diagnostic["stage"] == "families"
+    assert diagnostic["category"] == "semantic_validation"
+    assert diagnostic["code"] == expected_code
+    assert SECRET not in repr(report)
+    assert "unapproved-model-column" not in repr(report)
+    assert "sensitive-role-marker" not in repr(report)
+    if expected_code == "missing_columns":
+        assert diagnostic["expected_columns"] == 5
+        assert diagnostic["classified_columns"] == 0
+        assert diagnostic["invalid_count"] == 5
+
+
+def test_invalid_formula_reference_is_reported_as_semantic_validation():
+    cfg = SemanticConfig(
+        {
+            "namespace": "formula-diagnostic",
+            "source": {"type": "fake"},
+            "storage": {"uri": "memory://"},
+            "objects": [{"key": "vendas_diarias", "fqn": "DEMO.GOLD.VW_VENDAS_DIARIAS"}],
+        }
+    )
+    columns = []
+    for name in FakeSource().describe("vendas_diarias")["columns"]:
+        is_date = name == "DATA"
+        is_id = name.endswith("_ID")
+        columns.append(
+            {
+                "name": name,
+                "family": "sales",
+                "role": "date" if is_date else "id" if is_id else "additive_measure",
+                "description": "synthetic",
+                "recompute_from": ["not-a-known-column"] if name == "RECEITA" else [],
+                "evidence": "synthetic metadata",
+            }
+        )
+    report = SemanticEngine(
+        cfg,
+        registry=Registry(MemoryStorage(), cfg.namespace),
+        source=FakeSource(),
+        llm=DeterministicFakeLLM({"families": {"columns": columns}}),
+    ).sync(enrich=True, fail_fast=True)
+    diagnostic = report["enrichment_diagnostics"][0]
+    assert (diagnostic["category"], diagnostic["code"]) == (
+        "semantic_validation",
+        "invalid_formula_reference",
+    )
+    assert diagnostic["columns"] == ["RECEITA"]
+    assert "not-a-known-column" not in repr(report)
 
 
 def test_storage_failure_becomes_stale_or_unavailable_without_exposing_backend_text():

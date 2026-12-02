@@ -48,6 +48,7 @@ class SemanticEngine:
         recompute_relations: bool = False,
         expected_baseline=None,
         recompile: bool = False,
+        fail_fast: bool = False,
     ) -> Dict:
         """Executa um sync completo.
 
@@ -61,6 +62,9 @@ class SemanticEngine:
         - 1.11: activate v1 depois de v2/versao inexistente -> ativo = v1 / erro (rollback)
         """
         from semantic_context_engine.compiler import StructuralCompiler
+
+        if not isinstance(fail_fast, bool):
+            raise ValueError("fail_fast must be a boolean")
 
         compiled = StructuralCompiler(
             config=self.config,
@@ -104,6 +108,7 @@ class SemanticEngine:
             recompute_relations,
             publish,
             recompile,
+            fail_fast,
         )
         if "early_report" in semantic_state:
             return self._validated_report(semantic_state["early_report"])

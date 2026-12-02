@@ -4,6 +4,7 @@ import json
 import hashlib
 import re
 import math
+import time
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -14,8 +15,170 @@ from semantic_context_engine.registry import Registry
 from semantic_context_engine.errors import (
     AggregateQueryBudgetExceeded,
     AggregateQueryExecutionError,
+    ProviderDiagnosticError,
+    ProviderError,
+    SemanticValidationError,
+    SourceError,
+    StorageError,
     safe_error_label,
 )
+
+
+_ENRICHMENT_STAGES = ("taxonomy", "families", "synthesis", "grain_correction")
+
+
+def _safe_identity(value: Any) -> str:
+    if (
+        type(value) is str
+        and 0 < len(value) <= 128
+        and re.fullmatch(r"[A-Za-z0-9_.:/+-]+", value)
+        and not re.search(
+            r"(?i)(secret|token|api[_-]?key|bearer|credential|password|private[_-]?key|authorization)",
+            value,
+        )
+        and not re.fullmatch(r"[A-Za-z0-9_-]{32,}", value)
+    ):
+        return value
+    return "unknown"
+
+
+def _safe_count(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+class _ObservedStructuredLLM:
+    """Count adapter calls and bounded telemetry without retaining inputs/outputs."""
+
+    def __init__(self, adapter: StructuredLLM) -> None:
+        self._adapter = adapter
+        self.invocations = 0
+        self.stage_calls: dict[str, int] = {}
+        self.stage_durations: dict[str, float] = {}
+        self.last_stage = "unknown_stage"
+        self._retry_start = _safe_count(getattr(adapter, "retry_count", None))
+        usage = getattr(adapter, "usage_totals", None)
+        self._usage_start: dict[str, int] = {}
+        if isinstance(usage, dict):
+            for key, item in usage.items():
+                value = _safe_count(item)
+                if type(key) is str and value is not None:
+                    self._usage_start[key] = value
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._adapter, name)
+
+    def record_retry(self) -> None:
+        value = _safe_count(getattr(self._adapter, "retry_count", None))
+        if value is not None:
+            try:
+                setattr(self._adapter, "retry_count", value + 1)
+            except (AttributeError, TypeError):
+                pass
+
+    def generate(self, stage, context, schema, *, timeout_seconds):
+        self.invocations += 1
+        self.last_stage = stage if stage in _ENRICHMENT_STAGES else "unknown_stage"
+        self.stage_calls[self.last_stage] = self.stage_calls.get(self.last_stage, 0) + 1
+        started = time.perf_counter()
+        try:
+            return self._adapter.generate(stage, context, schema, timeout_seconds=timeout_seconds)
+        finally:
+            elapsed = max(0.0, time.perf_counter() - started)
+            self.stage_durations[self.last_stage] = (
+                self.stage_durations.get(self.last_stage, 0.0) + elapsed
+            )
+
+    def telemetry(self) -> dict[str, Any]:
+        retry_end = _safe_count(getattr(self._adapter, "retry_count", None))
+        retry_delta: int | str = (
+            max(0, retry_end - self._retry_start)
+            if retry_end is not None and self._retry_start is not None
+            else "unknown"
+        )
+        usage = getattr(self._adapter, "usage_totals", None)
+        tokens: dict[str, int] | str = "unknown"
+        if isinstance(usage, dict):
+            tokens = {}
+            for key in ("input_tokens", "output_tokens", "total_tokens"):
+                value = _safe_count(usage.get(key))
+                if value is not None:
+                    tokens[key] = max(0, value - self._usage_start.get(key, 0))
+            if not tokens:
+                tokens = "unknown"
+        if hasattr(self._adapter, "configured_provider_name"):
+            configured_provider = getattr(self._adapter, "configured_provider_name")
+        else:
+            configured_provider = getattr(self._adapter, "provider_name", None)
+        if hasattr(self._adapter, "configured_model_name"):
+            configured_model = getattr(self._adapter, "configured_model_name")
+        else:
+            configured_model = getattr(self._adapter, "model_name", None)
+        observed_provider = getattr(self._adapter, "observed_provider_name", None)
+        observed_model = getattr(self._adapter, "observed_model_name", None)
+        finish_reason = getattr(self._adapter, "last_finish_reason", None)
+        if finish_reason not in {"stop", "length", "tool_calls", "content_filter", "error"}:
+            finish_reason = "unknown"
+        return {
+            "adapter_identity": _safe_identity(type(self._adapter).__name__) or "unknown",
+            "configured_provider_identity": _safe_identity(configured_provider),
+            "configured_model_identity": _safe_identity(configured_model),
+            "observed_provider_identity": _safe_identity(observed_provider),
+            "observed_model_identity": _safe_identity(observed_model),
+            "adapter_invocation_count": self.invocations,
+            "stage_call_counts": dict(self.stage_calls),
+            "stage_duration_seconds": {
+                stage: round(seconds, 6) for stage, seconds in self.stage_durations.items()
+            },
+            "retry_count": retry_delta,
+            "token_usage": tokens,
+            "finish_reason": finish_reason,
+            "http_request_count": "unknown",
+        }
+
+
+def _enrichment_diagnostic(
+    object_key: str, exc: BaseException, llm: _ObservedStructuredLLM
+) -> dict[str, Any]:
+    if isinstance(exc, SemanticValidationError):
+        result = exc.to_diagnostic(object_key)
+    elif isinstance(exc, ProviderDiagnosticError):
+        result = exc.to_diagnostic(object_key)
+    elif isinstance(exc, SourceError):
+        result = {
+            "object": object_key,
+            "stage": llm.last_stage,
+            "category": "source_failure",
+            "code": "source_unavailable",
+            "retryable": False,
+        }
+    elif isinstance(exc, StorageError):
+        result = {
+            "object": object_key,
+            "stage": llm.last_stage,
+            "category": "storage_failure",
+            "code": "storage_unavailable",
+            "retryable": False,
+        }
+    elif isinstance(exc, ProviderError):
+        result = {
+            "object": object_key,
+            "stage": llm.last_stage,
+            "category": "transport_failure",
+            "code": "provider_invocation_failed",
+            "retryable": False,
+        }
+    else:
+        result = {
+            "object": object_key,
+            "stage": llm.last_stage,
+            "category": "internal_error",
+            "code": "unexpected_error",
+            "retryable": False,
+        }
+    result["telemetry"] = llm.telemetry()
+    return result
 
 
 def _sanitize_sample_context(
@@ -264,7 +427,10 @@ class SemanticPipeline:
         recompute_relations: bool,
         publish: bool,
         recompile: bool = False,
+        fail_fast: bool = False,
     ):
+        if not isinstance(fail_fast, bool):
+            raise ValueError("fail_fast must be a boolean")
         semantic_data = None
         enrichment_report = None
         if not enrich:
@@ -368,6 +534,8 @@ class SemanticPipeline:
             enriched_keys = []
             grain_checks = {}
             enrichment_failed = {}
+            enrichment_diagnostics: list[dict[str, Any]] = []
+            stage_events: list[dict[str, str]] = []
             sampling_report: dict[str, dict[str, Any]] = {}
             sampling_queries = 0
             profile_report: dict[str, dict[str, Any]] = {}
@@ -386,7 +554,15 @@ class SemanticPipeline:
             profile_policy_revision = hashlib.sha256(
                 json.dumps(profile_policy, sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest()
-            for key in enrichment_keys:
+            for object_index, key in enumerate(enrichment_keys):
+                observed_llm = _ObservedStructuredLLM(self.llm)
+
+                def record_stage(stage: str, status: str, *, _object_key=key) -> None:
+                    if stage in _ENRICHMENT_STAGES and status == "completed":
+                        stage_events.append(
+                            {"object": _object_key, "stage": stage, "status": "completed"}
+                        )
+
                 try:
                     sample_context = None
                     profile_context = None
@@ -466,7 +642,7 @@ class SemanticPipeline:
                     entity = enrich_object(
                         self.source,
                         candidate.objects[key],
-                        self.llm,
+                        observed_llm,
                         query_budget=self.config.enrichment_query_budget,
                         hierarchy_query_budget=getattr(self.config, "hierarchy_query_budget", 0),
                         formula_query_budget=getattr(self.config, "formula_query_budget", 4),
@@ -481,9 +657,12 @@ class SemanticPipeline:
                         sampling_policy_revision=(
                             sample_policy_revision if sampling_enabled else None
                         ),
+                        stage_event_callback=record_stage,
                     ).to_dict()
                     if sample_context and _contains_sample_value(entity, sample_context):
-                        raise ValueError("sampled values cannot be persisted in semantic output")
+                        raise SemanticValidationError(
+                            "persistence", "sample_persistence_violation", invalid_count=1
+                        )
                     entities[key] = entity
                     enriched_keys.append(key)
                     grain_checks[key] = entity["grain_check"]
@@ -491,9 +670,93 @@ class SemanticPipeline:
                     # Provider output and validation errors may contain model
                     # text or source values. Reports expose only stable labels.
                     enrichment_failed[key] = safe_error_label(exc)
+                    diagnostic = _enrichment_diagnostic(key, exc, observed_llm)
+                    enrichment_diagnostics.append(diagnostic)
+                    failed_stage = diagnostic["stage"]
+                    stage_events.append({"object": key, "stage": failed_stage, "status": "failed"})
+                    if fail_fast:
+                        completed_for_object = {
+                            event["stage"]
+                            for event in stage_events
+                            if event["object"] == key and event["status"] == "completed"
+                        }
+                        remaining_stages: tuple[str, ...] = _ENRICHMENT_STAGES
+                        if failed_stage in _ENRICHMENT_STAGES:
+                            remaining_stages = _ENRICHMENT_STAGES[
+                                _ENRICHMENT_STAGES.index(failed_stage) + 1 :
+                            ]
+                        for stage in remaining_stages:
+                            if stage not in completed_for_object:
+                                stage_events.append(
+                                    {
+                                        "object": key,
+                                        "stage": stage,
+                                        "status": "skipped",
+                                        "reason": "fail_fast",
+                                    }
+                                )
+                        for remaining_key in enrichment_keys[object_index + 1 :]:
+                            for stage in _ENRICHMENT_STAGES:
+                                stage_events.append(
+                                    {
+                                        "object": remaining_key,
+                                        "stage": stage,
+                                        "status": "unattempted",
+                                        "reason": "fail_fast",
+                                    }
+                                )
+                        if relations:
+                            stage_events.append(
+                                {
+                                    "object": "__relationships__",
+                                    "stage": "relations",
+                                    "status": "skipped",
+                                    "reason": "enrichment_failure",
+                                }
+                            )
+                        if publish:
+                            stage_events.append(
+                                {
+                                    "object": "__catalog__",
+                                    "stage": "publication",
+                                    "status": "skipped",
+                                    "reason": "enrichment_failure",
+                                }
+                            )
+                        report["status"] = "failed"
+                        report["enrichment_failed"] = enrichment_failed
+                        report["enrichment_diagnostics"] = enrichment_diagnostics[:1000]
+                        report["semantic_execution"] = {
+                            "fail_fast": True,
+                            "stages": stage_events,
+                        }
+                        return {"early_report": report}
             if enrichment_failed:
                 report["status"] = "failed"
                 report["enrichment_failed"] = enrichment_failed
+                report["enrichment_diagnostics"] = enrichment_diagnostics[:1000]
+                if relations:
+                    stage_events.append(
+                        {
+                            "object": "__relationships__",
+                            "stage": "relations",
+                            "status": "skipped",
+                            "reason": "enrichment_failure",
+                        }
+                    )
+                if publish:
+                    stage_events.append(
+                        {
+                            "object": "__catalog__",
+                            "stage": "publication",
+                            "status": "skipped",
+                            "reason": "enrichment_failure",
+                        }
+                    )
+                report["semantic_execution"] = {
+                    "fail_fast": False,
+                    "stages": stage_events,
+                }
                 return {"early_report": report}
             semantic_data = {
                 **previous,
