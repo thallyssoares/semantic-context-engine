@@ -190,6 +190,60 @@ def measure_guidance_signature(
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def suppress_unverified_preaggregation_advice(
+    relationship: dict,
+    *,
+    basis_changed: bool,
+) -> dict:
+    """Withdraw legacy pre-aggregation advice without discarding join evidence.
+
+    A matching semantic signature only proves that the semantic inputs have not
+    changed; it does not establish measure-specific safety or a consumer grain.
+    """
+    result = dict(relationship)
+    safety = result.get("aggregation_safety")
+    safety = dict(safety) if isinstance(safety, dict) else {}
+    has_advice = bool(
+        result.get("aggregate_first")
+        or result.get("recommended_preaggregation")
+        or safety.get("recommended_preaggregation")
+    )
+    if not has_advice:
+        if basis_changed and safety and result.get("aggregation_guidance_signature"):
+            safety["status"] = "stale"
+            safety["reason"] = "semantic basis changed; prior safety assessment is stale"
+            result["aggregation_safety"] = safety
+        return result
+
+    result["aggregate_first"] = None
+    result["recommended_preaggregation"] = None
+    safety.update(
+        {
+            "status": "stale" if basis_changed else "not_established",
+            "recommended_preaggregation": None,
+            "measure_specific_safety": "not_established",
+            "reason": (
+                "legacy pre-aggregation advice was withdrawn because the semantic basis changed"
+                if basis_changed
+                else "legacy pre-aggregation advice does not establish measure-specific safety"
+            ),
+        }
+    )
+    result["aggregation_safety"] = safety
+
+    caution = result.get("caution")
+    if isinstance(caution, str) and caution:
+        obsolete = "; any pre-aggregation hint is conditional and does not establish measure-specific safety"
+        if caution.endswith(obsolete):
+            caution = caution[: -len(obsolete)]
+        notice = (
+            "legacy pre-aggregation advice withdrawn; measure-specific safety is not established"
+        )
+        if notice not in caution:
+            result["caution"] = f"{caution}; {notice}" if caution else notice
+    return result
+
+
 def refreshed_measure_guidance(
     relation: dict,
     entities: dict,

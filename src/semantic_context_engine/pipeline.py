@@ -839,6 +839,7 @@ class RelationPipeline:
                 deterministic_candidates,
                 measure_guidance_signature,
                 refreshed_measure_guidance,
+                suppress_unverified_preaggregation_advice,
                 validate_candidates,
             )
             from semantic_context_engine.enrichment import _prompt_bundle_hash, _safe_identity
@@ -1263,17 +1264,13 @@ class RelationPipeline:
                         latest_entities,
                         object_overrides,
                     )
-                    if (
-                        result.get("aggregation_guidance_signature")
-                        != expected_aggregation_signature
-                    ):
-                        result["aggregate_first"] = None
-                        result["aggregation_safety"] = {
-                            "status": "stale",
-                            "recommended_preaggregation": None,
-                            "measure_specific_safety": "not_established",
-                            "reason": "semantic basis changed; measured relationship metrics were reused",
-                        }
+                    result = suppress_unverified_preaggregation_advice(
+                        result,
+                        basis_changed=(
+                            result.get("aggregation_guidance_signature")
+                            != expected_aggregation_signature
+                        ),
+                    )
                     state = previous_state
                     if cid in legacy_reusable_ids and state is None:
                         state = (

@@ -13,7 +13,10 @@ from typing import Any
 from semantic_context_engine.registry import Registry
 from semantic_context_engine.errors import safe_error_label
 from semantic_context_engine.models import StructuralSnapshot
-from semantic_context_engine.relations import measure_guidance_signature
+from semantic_context_engine.relations import (
+    measure_guidance_signature,
+    suppress_unverified_preaggregation_advice,
+)
 
 
 def _verified_hierarchy_details(paths, evidence, valid_columns: set[str]) -> list[dict[str, Any]]:
@@ -576,26 +579,16 @@ class RuntimeView:
                     "measure guidance has no semantic basis signature; revalidate before use"
                 )
             aggregation_signature = row.get("aggregation_guidance_signature")
-            has_aggregation_advice = bool(
-                row.get("aggregate_first")
-                or isinstance(row.get("aggregation_safety"), dict)
-                and row["aggregation_safety"].get("recommended_preaggregation")
-            )
             expected_aggregation_signature = measure_guidance_signature(
                 row.get("source", ""),
                 row.get("target", ""),
                 self._semantic.get("entities", {}),
                 self._object_overrides(),
             )
-            if has_aggregation_advice and aggregation_signature != expected_aggregation_signature:
-                row["aggregate_first"] = None
-                row["recommended_preaggregation"] = None
-                row["aggregation_safety"] = {
-                    "status": "stale",
-                    "recommended_preaggregation": None,
-                    "measure_specific_safety": "not_established",
-                    "reason": "semantic basis changed; refresh relationship guidance before use",
-                }
+            row = suppress_unverified_preaggregation_advice(
+                row,
+                basis_changed=aggregation_signature != expected_aggregation_signature,
+            )
             if row.get("verdict") not in {
                 "accepted",
                 "warning_many_to_many",

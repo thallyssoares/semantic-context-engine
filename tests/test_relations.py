@@ -11,6 +11,7 @@ from semantic_context_engine.registry import Registry
 from semantic_context_engine.storage import LocalStorage
 from semantic_context_engine.relations import (
     deterministic_candidates,
+    measure_guidance_signature,
     validate_candidates,
 )
 from semantic_context_engine.sources.duckdb import DuckDBSource
@@ -534,6 +535,43 @@ def test_v3_grain_change_invalidates_preaggregation_guidance_and_reuses_metrics(
         assert initial["aggregate_first"] is None
         initial_metric_call_count = len(metric_calls)
         assert initial_metric_call_count >= 1
+
+        # Simulate a catalog written by the previous unsafe implementation.
+        # Its signature matches current roles/grains, so signature-only
+        # invalidation would incorrectly keep the generic recommendation.
+        initial["aggregate_first"] = "targets"
+        initial["recommended_preaggregation"] = {"side": "targets"}
+        initial["aggregation_safety"] = {
+            "status": "conditional",
+            "recommended_preaggregation": {"side": "targets"},
+            "measure_specific_safety": "not_established",
+        }
+        initial["aggregation_guidance_signature"] = measure_guidance_signature(
+            initial["source"],
+            initial["target"],
+            initial_semantic["entities"],
+            {},
+        )
+        active = registry.load_active()
+        registry.storage.write_json(
+            f"{cfg.namespace}/snapshots/{active.version}/semantic.json", initial_semantic
+        )
+
+        reused_legacy = engine.sync(publish=True, enrich=False, relations=True)
+        assert reused_legacy["relations"]["aggregate_queries"] == 0, reused_legacy
+        assert len(metric_calls) == initial_metric_call_count, metric_calls
+        sanitized_legacy = next(
+            row
+            for row in registry.load_semantic()["relationships"]
+            if {row["source"], row["target"]} == {"sales", "targets"}
+            and row.get("type") == "join"
+            and row.get("source_keys") == ["store_id"]
+            and row.get("target_keys") == ["store_id"]
+        )
+        assert sanitized_legacy["metrics"] == initial["metrics"]
+        assert sanitized_legacy["aggregate_first"] is None
+        assert sanitized_legacy["aggregation_safety"]["recommended_preaggregation"] is None
+        assert sanitized_legacy["aggregation_safety"]["status"] == "not_established"
 
         tool = engine.load_view(ttl_seconds=600).as_tool()
         before_runtime = tool(["sales", "targets"])

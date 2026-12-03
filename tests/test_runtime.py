@@ -3,10 +3,13 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from semantic_context_engine import load_view
 from semantic_context_engine.config import SemanticConfig, SemanticEngine
 from semantic_context_engine.enrichment import DeterministicFakeLLM
 from semantic_context_engine.registry import Registry
+from semantic_context_engine.relations import measure_guidance_signature
 from semantic_context_engine.runtime import RuntimeView
 from semantic_context_engine.sources.fake import FakeSource
 from semantic_context_engine.storage import LocalStorage, MemoryStorage
@@ -37,6 +40,110 @@ def _published(tmp_path):
     report = engine.sync(publish=True, enrich=True, relations=True)
     assert report["status"] == "published", report
     return cfg, registry
+
+
+@pytest.mark.parametrize("signature_state", ["matching", "missing", "stale"])
+def test_runtime_withdraws_legacy_aggregation_advice_and_preserves_overrides(
+    tmp_path, signature_state
+):
+    cfg, registry = _published(tmp_path)
+    registry.save_overrides(
+        {
+            "schema_version": 1,
+            "objects": {
+                "vendas_diarias": {
+                    "columns": {"RECEITA": {"description": "Reviewed synthetic revenue"}}
+                }
+            },
+            "relationships": [],
+        }
+    )
+    semantic = registry.load_semantic()
+    relation = {
+        "id": "legacy-sales-stores",
+        "type": "join",
+        "source": "vendas_diarias",
+        "target": "lojas",
+        "source_keys": ["LOJA_ID"],
+        "target_keys": ["LOJA_ID"],
+        "verdict": "warning_one_to_many",
+        "served": True,
+        "metrics": {
+            "cardinality": "1:N",
+            "source_match_rate": 1.0,
+            "target_match_rate": 1.0,
+            "source_fanout": 2.0,
+            "target_fanout": 1.0,
+            "fanout": 2.0,
+        },
+        "measure_guidance": [],
+    }
+    semantic["relationships"] = [relation]
+    original_metrics = dict(relation["metrics"])
+    original_verdict = relation["verdict"]
+    relation["aggregate_first"] = "vendas_diarias"
+    relation["recommended_preaggregation"] = {"side": "vendas_diarias"}
+    relation["aggregation_safety"] = {
+        "status": "conditional",
+        "recommended_preaggregation": {"side": "vendas_diarias"},
+        "measure_specific_safety": "not_established",
+    }
+    if signature_state == "matching":
+        loaded_overrides = registry.load_overrides()
+        object_overrides = {
+            **loaded_overrides.get("objects", {}),
+            **loaded_overrides.get("entities", {}),
+        }
+        relation["aggregation_guidance_signature"] = measure_guidance_signature(
+            relation["source"],
+            relation["target"],
+            semantic["entities"],
+            object_overrides,
+        )
+    elif signature_state == "stale":
+        relation["aggregation_guidance_signature"] = "legacy-stale-signature"
+    else:
+        relation.pop("aggregation_guidance_signature", None)
+
+    active = registry.load_active()
+    registry.storage.write_json(
+        f"{cfg.namespace}/snapshots/{active.version}/semantic.json", semantic
+    )
+    overrides_before = registry.load_overrides()
+    tool = load_view(registry.storage, cfg.namespace).as_tool()
+    response = tool(["vendas_diarias", "lojas"], columns=["RECEITA"])
+    response_data = response["data"]
+    runtime_relation = next(
+        row
+        for row in response_data["cruzamentos_entre_eles"]
+        if {row["origem"], row["destino"]} == {"vendas_diarias", "lojas"}
+    )
+    sales = next(row for row in response_data["objetos"] if row["chave"] == "vendas_diarias")
+
+    assert runtime_relation["agregar_antes"] is None
+    assert runtime_relation["aggregation_safety"]["recommended_preaggregation"] is None
+    assert runtime_relation["aggregation_safety"]["measure_specific_safety"] == "not_established"
+    assert runtime_relation["aggregation_safety"]["status"] == (
+        "not_established" if signature_state == "matching" else "stale"
+    )
+    assert runtime_relation["veredito"] == original_verdict
+    assert runtime_relation["servida"] is True
+    assert {
+        "cardinality": runtime_relation["cardinalidade"],
+        "source_match_rate": runtime_relation["match"],
+        "target_match_rate": runtime_relation["match_destino"],
+        "source_fanout": runtime_relation["fanout_origem"],
+        "target_fanout": runtime_relation["fanout_destino"],
+    } == {
+        "cardinality": original_metrics.get("cardinality"),
+        "source_match_rate": original_metrics.get("source_match_rate"),
+        "target_match_rate": original_metrics.get("target_match_rate"),
+        "source_fanout": original_metrics.get("source_fanout"),
+        "target_fanout": original_metrics.get("target_fanout"),
+    }
+    revenue = next(column for column in sales["colunas"] if column["coluna"] == "RECEITA")
+    assert revenue["descricao"] == "Reviewed synthetic revenue"
+    assert registry.load_overrides() == overrides_before
 
 
 def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
