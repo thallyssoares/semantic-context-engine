@@ -1458,6 +1458,10 @@ class RelationPipeline:
             for rel in relation_results:
                 if not isinstance(rel, dict):
                     continue
+                # Persist explicit provenance for newly generated records so
+                # deterministic caution text is not confused with unmarked
+                # caution from legacy catalogs at runtime.
+                rel.setdefault("llm_annotations_status", "not_provided")
                 rel["measure_guidance"] = refreshed_measure_guidance(
                     rel,
                     current_entities,

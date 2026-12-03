@@ -20,9 +20,21 @@ from semantic_context_engine.relations import (
 
 
 def _llm_annotations_status(rel: dict) -> str:
-    """Expose relation prose as explicitly non-authoritative metadata."""
-    if rel.get("llm_annotations_status") == "unverified" or rel.get("answers"):
+    """Expose relation prose as explicitly non-authoritative metadata.
+
+    Legacy catalogs may have concatenated model-authored caution with
+    deterministic warnings and lack an origin marker. Keep that prose intact,
+    but do not claim it is absent or classify it as model-authored with
+    certainty.
+    """
+    marker = rel.get("llm_annotations_status")
+    if marker == "unverified" or rel.get("answers"):
         return "unverified"
+    if marker == "not_provided":
+        return "not_provided"
+    caution = rel.get("caution")
+    if isinstance(caution, str) and caution.strip() and rel.get("origin") != "override":
+        return "indeterminate"
     return "not_provided"
 
 

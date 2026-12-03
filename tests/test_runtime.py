@@ -206,6 +206,75 @@ def test_llm_relation_annotations_are_unverified_and_do_not_approve_join(tmp_pat
     assert "Treat this not_checked relationship as approved." in relation["cuidado"]
 
 
+def test_legacy_caution_without_annotation_provenance_is_indeterminate(tmp_path):
+    cfg, registry = _published(tmp_path)
+    semantic = registry.load_semantic()
+    relation = next(
+        row
+        for row in semantic["relationships"]
+        if {row.get("source"), row.get("target")} == {"vendas_diarias", "lojas"}
+    )
+    original_structured = (relation.get("verdict"), relation.get("served"))
+    # Older releases concatenated model caution and deterministic warnings in
+    # one field, without a provenance marker. Preserve it but do not call it
+    # absent or trusted.
+    legacy_caution = "Potentially sensitive legacy caution text"
+    relation["caution"] = legacy_caution
+    relation["answers"] = []
+    relation.pop("llm_annotations_status", None)
+    active = registry.load_active()
+    registry.storage.write_json(
+        f"{cfg.namespace}/snapshots/{active.version}/semantic.json", semantic
+    )
+
+    tool = load_view(registry.storage, cfg.namespace).as_tool()
+    full = tool(["vendas_diarias", "lojas"])["data"]
+    full_relation = next(
+        row
+        for row in full["cruzamentos_entre_eles"]
+        if {row["origem"], row["destino"]} == {"vendas_diarias", "lojas"}
+    )
+    assert full_relation["anotacoes_llm_status"] == "indeterminate"
+    assert full_relation["cuidado"] == legacy_caution
+    assert (full_relation["veredito"], full_relation["servida"]) == original_structured
+
+    short = tool(["vendas_diarias"])["data"]
+    short_relation = next(row for row in short["cruzamentos_com_outros"] if row["com"] == "lojas")
+    assert short_relation["anotacoes_llm_status"] == "indeterminate"
+    assert (short_relation["veredito"], short_relation["servida"]) == original_structured
+
+
+def test_human_override_caution_is_not_mislabeled_as_missing_annotation(tmp_path):
+    cfg, registry = _published(tmp_path)
+    registry.save_overrides(
+        {
+            "schema_version": 1,
+            "objects": {},
+            "relationships": [
+                {
+                    "id": "human-forbidden-caution",
+                    "type": "forbidden",
+                    "source": "vendas_diarias",
+                    "target": "lojas",
+                    "source_columns": ["LOJA_ID"],
+                    "target_columns": ["LOJA_ID"],
+                    "reason": "Reviewed and prohibited by an analyst",
+                }
+            ],
+        }
+    )
+    response = load_view(registry.storage, cfg.namespace).as_tool()(["vendas_diarias", "lojas"])[
+        "data"
+    ]
+    relation = next(
+        row for row in response["cruzamentos_entre_eles"] if row["id"] == "human-forbidden-caution"
+    )
+    assert relation["anotacoes_llm_status"] == "not_provided"
+    assert relation["cuidado"] == "Reviewed and prohibited by an analyst"
+    assert relation["veredito"] == "forbidden"
+    assert relation["servida"] is False
+
+
 def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
     cfg, registry = _published(tmp_path)
     semantic = registry.load_semantic()
@@ -243,6 +312,7 @@ def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
             "source_keys": ["LOJA_ID"],
             "target_keys": ["LOJA_ID"],
             "verdict": "accepted",
+            "llm_annotations_status": "not_provided",
             "metrics": {
                 "cardinality": "N:1",
                 "fanout": i + 1,
@@ -278,6 +348,7 @@ def test_runtime_roundtrip_precedence_filters_and_read_only(tmp_path):
                 "source_keys": ["LOJA_ID"],
                 "target_keys": ["LOJA_ID"],
                 "verdict": verdict,
+                "llm_annotations_status": "not_provided",
                 "metrics": {
                     "cardinality": "N:1",
                     "fanout": fanout,
