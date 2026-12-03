@@ -27,6 +27,7 @@ def _published_formula_catalog(tmp_path):
                 "RATE": "DOUBLE",
                 "NUM": "DOUBLE",
                 "DEN": "DOUBLE",
+                "CHANNEL": "VARCHAR",
                 "ID": "INTEGER",
             },
             "ddl_raw": "",
@@ -58,6 +59,7 @@ def _published_formula_catalog(tmp_path):
                         ("RATE", "non_additive_measure"),
                         ("NUM", "additive_measure"),
                         ("DEN", "additive_measure"),
+                        ("CHANNEL", "dimension"),
                         ("ID", "id"),
                     )
                 ]
@@ -243,6 +245,125 @@ def test_runtime_fails_closed_for_invalid_persisted_formula_metadata(
         proposal["schema_status"] == "invalid" and proposal["approval_status"] == "not_approved"
         for proposal in row["formula_proposals"]
     )
+
+
+def _runtime_coverage_status(
+    tmp_path, coverage_rows, *, approved_values=("web", "store"), include_result=False
+):
+    cfg, registry, _engine = _published_formula_catalog(tmp_path)
+    registry.save_overrides(
+        _override_doc(
+            {
+                "expression": "SUM(NUM) / SUM(DEN)",
+                "operator": "ratio_of_sums",
+                "operands": ["NUM", "DEN"],
+                "aggregation": "ratio_of_sums",
+            }
+        )
+    )
+    semantic = registry.load_semantic()
+    entity = semantic["entities"]["metrics"]
+    entity["formula_coverage"] = coverage_rows
+    # Approved slice IDs already exist in the persisted discriminator policy
+    # evidence. Reuse those IDs instead of adding another persisted copy.
+    if approved_values is not None:
+        entity["discriminator_grain_evidence"] = [
+            {
+                "discriminator": "CHANNEL",
+                "approved_values": list(approved_values),
+                "status": "verified",
+                "slices": [],
+            }
+        ]
+    active = registry.load_active()
+    registry.storage.write_json(
+        f"{cfg.namespace}/snapshots/{active.version}/semantic.json", semantic
+    )
+    result = RuntimeView(registry.storage, cfg.namespace).as_tool()(["metrics"], columns=["RATE"])[
+        "data"
+    ]["objetos"][0]
+    if include_result:
+        return result
+    row = result["colunas"][0]
+    return row["formula_contract"]["coverage_status"]
+
+
+def test_runtime_requires_same_approved_slice_domain_across_formula_operands(tmp_path):
+    def evidence(column, identities):
+        return {
+            "column": column,
+            "discriminator": "CHANNEL",
+            "status": "measured",
+            "expected_slice_count": 2,
+            "slices": [{"slice": identity, "rows": 1, "non_null": 1} for identity in identities],
+        }
+
+    status = _runtime_coverage_status(
+        tmp_path,
+        [evidence("NUM", ["web", "store"]), evidence("DEN", ["web", "other"])],
+    )
+    assert status == "partial"
+
+
+def test_runtime_legacy_count_only_coverage_is_not_complete(tmp_path):
+    def evidence(column):
+        return {
+            "column": column,
+            "discriminator": "CHANNEL",
+            "status": "measured",
+            "expected_slice_count": 2,
+            "slices": [
+                {"rows": 1, "non_null": 1},
+                {"rows": 1, "non_null": 1},
+            ],
+        }
+
+    status = _runtime_coverage_status(tmp_path, [evidence("NUM"), evidence("DEN")])
+    assert status == "partial"
+
+
+def test_runtime_identity_rows_without_approved_domain_are_not_complete(tmp_path):
+    def evidence(column):
+        return {
+            "column": column,
+            "discriminator": "CHANNEL",
+            "status": "measured",
+            "expected_slice_count": 2,
+            "slices": [
+                {"slice": "web", "rows": 1, "non_null": 1},
+                {"slice": "store", "rows": 1, "non_null": 1},
+            ],
+        }
+
+    status = _runtime_coverage_status(
+        tmp_path, [evidence("NUM"), evidence("DEN")], approved_values=None
+    )
+    assert status == "partial"
+
+
+def test_runtime_conflicting_duplicate_coverage_records_are_not_complete(tmp_path):
+    def evidence(column, identities):
+        return {
+            "column": column,
+            "discriminator": "CHANNEL",
+            "status": "measured",
+            "expected_slice_count": 2,
+            "slices": [{"slice": identity, "rows": 1, "non_null": 1} for identity in identities],
+        }
+
+    result = _runtime_coverage_status(
+        tmp_path,
+        [
+            evidence("NUM", ["web", "store"]),
+            evidence("DEN", ["web", "store"]),
+            evidence("DEN", ["web", "other"]),
+        ],
+        include_result=True,
+    )
+    assert result["colunas"][0]["formula_contract"]["coverage_status"] == "partial"
+    den_rows = [row for row in result["formula_coverage"] if row["column"] == "DEN"]
+    assert len(den_rows) == 2
+    assert all(row["status"] == "unverified" and row["slices"] == [] for row in den_rows)
 
 
 @pytest.mark.parametrize(

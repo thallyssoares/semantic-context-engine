@@ -144,6 +144,29 @@ def _slice_rows_cover_approved_values(slices: Any, approved_values: list[str]) -
     return True
 
 
+def _safe_coverage_slices(measured: Any, approved_values: list[str]) -> list[dict[str, Any]]:
+    """Persist only allowlisted slice identities and aggregate count fields."""
+    if not isinstance(measured, list):
+        return []
+    approved = set(approved_values)
+    safe_rows = []
+    for row in measured:
+        if not isinstance(row, dict):
+            continue
+        identity = row.get("slice")
+        if not isinstance(identity, str) or identity not in approved:
+            continue
+        rows = row.get("rows")
+        non_null = row.get("non_null")
+        safe_row: dict[str, Any] = {"slice": identity}
+        if type(rows) is int and rows >= 0:
+            safe_row["rows"] = rows
+        if type(non_null) is int and non_null >= 0:
+            safe_row["non_null"] = non_null
+        safe_rows.append(safe_row)
+    return safe_rows
+
+
 LLM_TIMEOUT_SECONDS = 30
 LLM_MAX_ATTEMPTS = 2
 PROMPT_VERSION = "sce-semantic-v1"
@@ -817,7 +840,9 @@ def enrich_object(
                                 "column": operand,
                                 "discriminator": profile["column"],
                                 "status": "measured",
-                                "slices": measured,
+                                "slices": _safe_coverage_slices(
+                                    measured, profile["approved_values"]
+                                ),
                                 "expected_slice_count": len(profile["approved_values"]),
                             }
                         )

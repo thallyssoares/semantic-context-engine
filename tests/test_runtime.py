@@ -873,6 +873,14 @@ def test_runtime_emits_only_supported_ratio_of_sums_formula():
                 ],
             },
         ]
+        semantic["entities"]["metrics"]["discriminator_grain_evidence"] = [
+            {
+                "discriminator": "channel",
+                "approved_values": ["web", "store"],
+                "status": "verified",
+                "slices": [],
+            }
+        ]
         current = registry.load_active()
         registry.storage.write_json(
             f"{cfg.namespace}/snapshots/{current.version}/semantic.json", semantic

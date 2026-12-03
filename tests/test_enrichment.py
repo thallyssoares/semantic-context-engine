@@ -622,6 +622,29 @@ def test_explicit_formula_operands_are_included_in_slice_coverage_budget():
             item for item in unidentified.to_dict()["columns"] if item["name"] == "rate"
         )
         assert unidentified_rate["formula_proposals"][0]["coverage_status"] == "partial"
+
+        def conflicting_operand_domain(structural, column, discriminator, values):
+            rows = measured_coverage(structural, column, discriminator, values)
+            if column == "den":
+                return [
+                    {**rows[0], "slice": "web"},
+                    {**rows[1], "slice": "unexpected"},
+                ]
+            return rows
+
+        source.column_coverage_by_slice = conflicting_operand_domain
+        conflicting = enrich_object(
+            source,
+            structural,
+            fake,
+            query_budget=0,
+            formula_query_budget=2,
+        )
+        conflicting_rate = next(
+            item for item in conflicting.to_dict()["columns"] if item["name"] == "rate"
+        )
+        assert conflicting_rate["formula_proposals"][0]["coverage_status"] == "partial"
+        assert "unexpected" not in repr(conflicting.to_dict())
     finally:
         conn.close()
 

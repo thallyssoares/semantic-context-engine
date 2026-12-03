@@ -97,6 +97,124 @@ def _coverage_slices_complete(slices: Any, expected_count: Any) -> bool:
     return len(identities) == len(set(identities))
 
 
+def _approved_slice_identities(fields: dict[str, Any], discriminator: str) -> set[str] | None:
+    """Return an existing approved slice domain, or None if it is ambiguous.
+
+    These values already exist in discriminator grain evidence; formula
+    coverage must not persist another copy of the allowlist.
+    """
+    source_rows = fields.get("discriminator_grain_evidence", [])
+    if not isinstance(source_rows, list):
+        return None
+    rows = [
+        row
+        for row in source_rows
+        if isinstance(row, dict) and row.get("discriminator") == discriminator
+    ]
+    if not rows:
+        return None
+    domains = [row.get("approved_values") for row in rows]
+    first = domains[0]
+    if (
+        not isinstance(first, list)
+        or not first
+        or any(not isinstance(value, str) for value in first)
+        or len(first) != len(set(first))
+        or any(domain != first for domain in domains[1:])
+    ):
+        return None
+    return set(first)
+
+
+def _safe_formula_coverage(fields: dict[str, Any], valid_columns: set[str]) -> list[dict[str, Any]]:
+    """Project persisted coverage without exposing unapproved slice values."""
+    source_rows = fields.get("formula_coverage", [])
+    if not isinstance(source_rows, list):
+        return []
+    safe_rows = []
+    for row in source_rows:
+        if not isinstance(row, dict):
+            continue
+        column = row.get("column")
+        discriminator = row.get("discriminator")
+        if (
+            not isinstance(column, str)
+            or column not in valid_columns
+            or not isinstance(discriminator, str)
+            or discriminator not in valid_columns
+        ):
+            continue
+        approved = _approved_slice_identities(fields, discriminator)
+        slices = row.get("slices")
+        safe_slices = []
+        invalid_identity = approved is None or not isinstance(slices, list)
+        seen: set[str] = set()
+        if isinstance(slices, list):
+            for item in slices:
+                if not isinstance(item, dict):
+                    invalid_identity = True
+                    continue
+                identity = item.get("slice")
+                if (
+                    not isinstance(identity, str)
+                    or approved is None
+                    or identity not in approved
+                    or identity in seen
+                ):
+                    invalid_identity = True
+                    continue
+                seen.add(identity)
+                safe_item: dict[str, Any] = {"slice": identity}
+                for count_key in ("rows", "non_null"):
+                    count = item.get(count_key)
+                    if type(count) is int and count >= 0:
+                        safe_item[count_key] = count
+                    else:
+                        invalid_identity = True
+                safe_slices.append(safe_item)
+        expected_count = row.get("expected_slice_count")
+        status = row.get("status")
+        if status == "measured" and approved is not None and seen != approved:
+            invalid_identity = True
+        safe_row: dict[str, Any] = {
+            "column": column,
+            "discriminator": discriminator,
+            "status": (
+                status
+                if isinstance(status, str)
+                and status in {"measured", "unverified", "unsupported"}
+                and not invalid_identity
+                else "unverified"
+            ),
+            "slices": safe_slices,
+        }
+        if type(expected_count) is int and expected_count >= 0:
+            safe_row["expected_slice_count"] = expected_count
+        safe_rows.append(safe_row)
+    grouped_indices: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for index, row in enumerate(safe_rows):
+        grouped_indices[(row["column"], row["discriminator"])].append(index)
+    duplicate_indices: set[int] = set()
+    for indices in grouped_indices.values():
+        if len(indices) < 2:
+            continue
+        signatures = [
+            (
+                safe_rows[index]["status"],
+                safe_rows[index].get("expected_slice_count"),
+                safe_rows[index]["slices"],
+            )
+            for index in indices
+        ]
+        if any(signature != signatures[0] for signature in signatures[1:]):
+            for index in indices:
+                safe_rows[index]["status"] = "unverified"
+                safe_rows[index]["slices"] = []
+        else:
+            duplicate_indices.update(indices[1:])
+    return [row for index, row in enumerate(safe_rows) if index not in duplicate_indices]
+
+
 def _synchronized(method):
     @wraps(method)
     def wrapper(self, *args, **kwargs):
@@ -504,28 +622,55 @@ class RuntimeView:
                             if isinstance(item.get("discriminator"), str)
                         }
                         coverage_complete = bool(refs) and bool(expected_discriminators)
+                        identity_sets: list[set[str]] = []
                         for ref in refs:
                             operand_rows = [
                                 item for item in coverage_rows if item.get("column") == ref
                             ]
                             for discriminator in expected_discriminators:
-                                evidence = next(
-                                    (
-                                        item
-                                        for item in operand_rows
-                                        if item.get("discriminator") == discriminator
-                                        and item.get("status") == "measured"
-                                    ),
-                                    None,
-                                )
+                                if not isinstance(discriminator, str):
+                                    coverage_complete = False
+                                    continue
+                                matching_rows = [
+                                    item
+                                    for item in operand_rows
+                                    if item.get("discriminator") == discriminator
+                                ]
+                                evidence = matching_rows[0] if matching_rows else None
+                                if len(matching_rows) > 1 and any(
+                                    item != evidence for item in matching_rows[1:]
+                                ):
+                                    coverage_complete = False
+                                    continue
                                 slices = evidence.get("slices", []) if evidence else []
                                 expected_count = (
                                     evidence.get("expected_slice_count") if evidence else None
                                 )
-                                if evidence is None or not _coverage_slices_complete(
-                                    slices, expected_count
+                                approved_ids = _approved_slice_identities(fields, discriminator)
+                                slice_ids = (
+                                    {
+                                        item["slice"]
+                                        for item in slices
+                                        if isinstance(item, dict)
+                                        and isinstance(item.get("slice"), str)
+                                    }
+                                    if isinstance(slices, list)
+                                    else set()
+                                )
+                                if (
+                                    evidence is None
+                                    or evidence.get("status") != "measured"
+                                    or approved_ids is None
+                                    or not _coverage_slices_complete(slices, expected_count)
+                                    or slice_ids != approved_ids
                                 ):
                                     coverage_complete = False
+                                else:
+                                    identity_sets.append(slice_ids)
+                        if identity_sets and any(
+                            identities != identity_sets[0] for identities in identity_sets[1:]
+                        ):
+                            coverage_complete = False
                         coverage_status = (
                             "complete"
                             if coverage_complete
@@ -649,7 +794,7 @@ class RuntimeView:
             out["hierarquias"] = [item["path"] for item in hierarchy_details]
             out["hierarchy_details"] = hierarchy_details
             out["hierarchy_evidence"] = hierarchy_evidence
-            out["formula_coverage"] = fields.get("formula_coverage", [])
+            out["formula_coverage"] = _safe_formula_coverage(fields, set(obj.columns))
             # Recompute consistency at read time too, so persisted artifacts
             # written before this field existed receive the same review signal.
             # Human role/time overrides remain authoritative in the served view.
