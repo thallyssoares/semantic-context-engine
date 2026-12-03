@@ -584,6 +584,44 @@ def test_explicit_formula_operands_are_included_in_slice_coverage_budget():
         assert all(item["expected_slice_count"] == 2 for item in by_column.values())
         rate_semantic = next(item for item in entity.to_dict()["columns"] if item["name"] == "rate")
         assert rate_semantic["formula_proposals"][0]["coverage_status"] == "complete"
+
+        # A query adapter returning two rows for one approved identity must
+        # not make the count-only budget look like complete slice coverage.
+        measured_coverage = source.column_coverage_by_slice
+
+        def duplicate_one_slice(structural, column, discriminator, values):
+            rows = measured_coverage(structural, column, discriminator, values)
+            return [rows[0], rows[0]]
+
+        source.column_coverage_by_slice = duplicate_one_slice
+        duplicated = enrich_object(
+            source,
+            structural,
+            fake,
+            query_budget=0,
+            formula_query_budget=2,
+        )
+        duplicate_rate = next(
+            item for item in duplicated.to_dict()["columns"] if item["name"] == "rate"
+        )
+        assert duplicate_rate["formula_proposals"][0]["coverage_status"] == "partial"
+        assert all(item["status"] == "measured" for item in duplicated.formula_coverage)
+
+        def unidentified_slices(_structural, _column, _discriminator, _values):
+            return [{"rows": 1, "non_null": 1}, {"rows": 1, "non_null": 1}]
+
+        source.column_coverage_by_slice = unidentified_slices
+        unidentified = enrich_object(
+            source,
+            structural,
+            fake,
+            query_budget=0,
+            formula_query_budget=2,
+        )
+        unidentified_rate = next(
+            item for item in unidentified.to_dict()["columns"] if item["name"] == "rate"
+        )
+        assert unidentified_rate["formula_proposals"][0]["coverage_status"] == "partial"
     finally:
         conn.close()
 

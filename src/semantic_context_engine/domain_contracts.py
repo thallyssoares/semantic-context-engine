@@ -123,22 +123,32 @@ class FormulaContract(BaseModel):
 
     @model_validator(mode="after")
     def validate_operator_arity(self) -> "FormulaContract":
-        operands = self.operands or self.recompute_from or []
-        if self.operands and self.recompute_from and self.operands != self.recompute_from:
+        operands_were_set = "operands" in self.model_fields_set
+        refs_were_set = "recompute_from" in self.model_fields_set
+        operands = self.operands if operands_were_set else self.recompute_from or []
+        if operands_were_set and refs_were_set and self.operands != (self.recompute_from or []):
             raise ValueError("formula operands must preserve recompute_from order")
+        effective_operator: str = self.operator
+        if effective_operator == "unknown":
+            # A human-selected aggregation is an explicit legacy declaration;
+            # operand count alone must never supply a missing ratio operator.
+            if self.aggregation == "additive":
+                effective_operator = "sum"
+            elif self.aggregation == "ratio_of_sums":
+                effective_operator = "ratio_of_sums"
         expected_aggregation = {
             "sum": "additive",
             "ratio_of_sums": "ratio_of_sums",
-        }.get(self.operator)
+        }.get(effective_operator)
         if (
             expected_aggregation is not None
             and self.aggregation is not None
             and self.aggregation != expected_aggregation
         ):
             raise ValueError("formula operator conflicts with aggregation")
-        if self.operator == "sum" and len(operands) != 1:
+        if effective_operator == "sum" and len(operands) != 1:
             raise ValueError("sum formula operator requires exactly one ordered operand")
-        if self.operator == "ratio_of_sums" and len(operands) != 2:
+        if effective_operator == "ratio_of_sums" and len(operands) != 2:
             raise ValueError("ratio_of_sums requires exactly two ordered operands")
         return self
 
@@ -151,6 +161,25 @@ class ColumnOverrideContract(BaseModel):
     limitations: list[str] | None = None
     recompute_from: list[str] | None = None
     formula: FormulaContract | None = None
+
+    @model_validator(mode="after")
+    def validate_formula_reference_consistency(self) -> "ColumnOverrideContract":
+        if self.formula is None or self.recompute_from is None:
+            return self
+        formula_refs_were_set = (
+            "operands" in self.formula.model_fields_set
+            or "recompute_from" in self.formula.model_fields_set
+        )
+        if not formula_refs_were_set:
+            return self
+        formula_refs = (
+            self.formula.operands
+            if "operands" in self.formula.model_fields_set
+            else self.formula.recompute_from or []
+        )
+        if self.recompute_from != formula_refs:
+            raise ValueError("column and formula operands must preserve the same order")
+        return self
 
 
 class ObjectOverrideContract(BaseModel):

@@ -113,6 +113,37 @@ _STAGE_MODELS: dict[str, type[BaseModel]] = {
     "grain_correction": GrainCorrectionOutput,
     "relations": RelationsOutput,
 }
+
+
+def _slice_identities_cover_approved_values(slices: Any, approved_values: list[str]) -> bool:
+    """Require one distinct result identity for each approved slice."""
+    if not isinstance(slices, list) or not approved_values:
+        return False
+    if len(slices) != len(approved_values):
+        return False
+    identities: list[str] = []
+    for row in slices:
+        if not isinstance(row, dict) or not isinstance(row.get("slice"), str):
+            return False
+        identities.append(row["slice"])
+    return len(identities) == len(set(identities)) and set(identities) == set(approved_values)
+
+
+def _slice_rows_cover_approved_values(slices: Any, approved_values: list[str]) -> bool:
+    """Require every distinct approved slice to have non-null measured rows."""
+    if not _slice_identities_cover_approved_values(slices, approved_values):
+        return False
+    assert isinstance(slices, list)
+    for row in slices:
+        if not isinstance(row, dict):
+            return False
+        rows = row.get("rows")
+        non_null = row.get("non_null")
+        if type(rows) is not int or type(non_null) is not int or rows <= 0 or rows != non_null:
+            return False
+    return True
+
+
 LLM_TIMEOUT_SECONDS = 30
 LLM_MAX_ATTEMPTS = 2
 PROMPT_VERSION = "sce-semantic-v1"
@@ -831,15 +862,19 @@ def enrich_object(
                             operand_rows.append(False)
                         else:
                             slices = evidence.get("slices", [])
-                            if any(row["rows"] == 0 for row in slices):
-                                candidate_evidence_complete = False
-                            operand_rows.append(
-                                len(slices) == len(profile["approved_values"])
-                                and all(
-                                    row["rows"] > 0 and row["rows"] == row["non_null"]
-                                    for row in slices
-                                )
+                            identity_complete = _slice_identities_cover_approved_values(
+                                slices, profile["approved_values"]
                             )
+                            slice_complete = _slice_rows_cover_approved_values(
+                                slices, profile["approved_values"]
+                            )
+                            if not identity_complete:
+                                candidate_evidence_complete = False
+                            elif any(
+                                isinstance(row, dict) and row.get("rows") == 0 for row in slices
+                            ):
+                                candidate_evidence_complete = False
+                            operand_rows.append(slice_complete)
                 complete = bool(profiles) and bool(operand_rows) and all(operand_rows)
                 candidate_states.append(
                     {
@@ -945,11 +980,7 @@ def enrich_object(
                     if (
                         profile_coverage_row is None
                         or profile_coverage_row.get("status") != "measured"
-                        or len(slices) != len(profile["approved_values"])
-                        or not all(
-                            row.get("rows", 0) > 0 and row.get("rows") == row.get("non_null")
-                            for row in slices
-                        )
+                        or not _slice_rows_cover_approved_values(slices, profile["approved_values"])
                     ):
                         full_coverage = False
             coverage_status = (
