@@ -439,6 +439,86 @@ def test_formula_operator_is_explicit_and_never_uses_untrusted_expression(tmp_pa
         conn.close()
 
 
+def test_operator_binds_to_primary_recompute_refs_not_candidate_alternatives(tmp_path):
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE formula_binding(num DOUBLE, den DOUBLE, rate DOUBLE)")
+        objects = [{"key": "formula_binding", "fqn": "main.formula_binding"}]
+        columns = [
+            {
+                "name": name,
+                "family": "metrics",
+                "role": role,
+                "description": "",
+                "recompute_from": (["num", "den"] if name == "rate" else []),
+                "evidence": "synthetic",
+            }
+            for name, role in (
+                ("num", "additive_measure"),
+                ("den", "additive_measure"),
+                ("rate", "non_additive_measure"),
+            )
+        ]
+        rate = next(item for item in columns if item["name"] == "rate")
+        rate["formula_operator"] = "ratio_of_sums"
+        # This is intentionally a different candidate; it must not inherit
+        # the operator attached to the primary ordered operands.
+        rate["recompute_candidates"] = [["den", "num"]]
+        fake = DeterministicFakeLLM(
+            {
+                "families": {"columns": columns},
+                "synthesis": {"grain": ["num"], "time_column": None, "limitations": []},
+            }
+        )
+        source = DuckDBSource(conn, objects)
+        structural = normalize_object_metadata(source.describe("formula_binding"))
+        entity = enrich_object(source, structural, fake, query_budget=0)
+        proposal = next(item for item in entity.to_dict()["columns"] if item["name"] == "rate")[
+            "formula_proposals"
+        ]
+        assert [item["operands"] for item in proposal] == [["num", "den"], ["den", "num"]]
+        assert [item["operator"] for item in proposal] == ["ratio_of_sums", "unknown"]
+    finally:
+        conn.close()
+
+
+def test_explicit_operator_uses_legacy_primary_refs_when_formula_operands_omitted(tmp_path):
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE formula_fallback(num DOUBLE, den DOUBLE, rate DOUBLE)")
+        objects = [{"key": "formula_fallback", "fqn": "main.formula_fallback"}]
+        columns = [
+            {
+                "name": name,
+                "family": "metrics",
+                "role": role,
+                "description": "",
+                "recompute_from": ["num", "den"] if name == "rate" else [],
+                "formula_operator": "ratio_of_sums" if name == "rate" else None,
+                "evidence": "synthetic",
+            }
+            for name, role in (
+                ("num", "additive_measure"),
+                ("den", "additive_measure"),
+                ("rate", "non_additive_measure"),
+            )
+        ]
+        fake = DeterministicFakeLLM(
+            {
+                "families": {"columns": columns},
+                "synthesis": {"grain": ["num"], "time_column": None, "limitations": []},
+            }
+        )
+        source = DuckDBSource(conn, objects)
+        structural = normalize_object_metadata(source.describe("formula_fallback"))
+        entity = enrich_object(source, structural, fake, query_budget=0)
+        rate = next(item for item in entity.to_dict()["columns"] if item["name"] == "rate")
+        assert rate["formula_proposals"][0]["operator"] == "ratio_of_sums"
+        assert rate["formula_proposals"][0]["operands"] == ["num", "den"]
+    finally:
+        conn.close()
+
+
 def test_formula_proposal_marks_non_numeric_operand_schema_invalid(tmp_path):
     conn = duckdb.connect(":memory:")
     try:

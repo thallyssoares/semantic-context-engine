@@ -659,6 +659,12 @@ def enrich_object(
             raise SemanticValidationError(
                 "families", "invalid_formula_reference", references=(name,), invalid_count=1
             )
+        # Backwards-compatible primary operand fallback must happen before
+        # arity validation. An explicit operator may describe the primary
+        # recompute_from list when formula_operands was omitted, but it does
+        # not apply to the separately supplied recompute_candidates.
+        if formula_operator is not None and not formula_operands and refs:
+            formula_operands = list(refs)
         if formula_operator == "ratio_of_sums" and len(formula_operands) != 2:
             raise SemanticValidationError(
                 "families", "invalid_formula_operator", references=(name,), invalid_count=1
@@ -667,14 +673,6 @@ def enrich_object(
             raise SemanticValidationError(
                 "families", "invalid_formula_operator", references=(name,), invalid_count=1
             )
-        if formula_operator is not None and not formula_operands and refs:
-            formula_operands = list(refs)
-            if (formula_operator == "sum" and len(formula_operands) != 1) or (
-                formula_operator == "ratio_of_sums" and len(formula_operands) != 2
-            ):
-                raise SemanticValidationError(
-                    "families", "invalid_formula_operator", references=(name,), invalid_count=1
-                )
         columns[name] = {
             **item,
             "recompute_from": refs,
@@ -877,15 +875,21 @@ def enrich_object(
         coverage_by_column.setdefault(item["column"], []).append(item)
     for column_name, column in columns.items():
         explicit_operator = column.get("formula_operator")
-        operand_sets = (
-            [column["formula_operands"]]
-            if column.get("formula_operands")
-            else ([column["recompute_from"]] if column.get("recompute_from") else [])
+        # Bind the explicit operator to only the declared/selected primary
+        # operands. Candidate alternatives are independent proposals and keep
+        # an unknown operator unless the model explicitly describes them.
+        operand_sets: list[tuple[list[str], bool]] = []
+        primary = column.get("formula_operands") or column.get("recompute_from")
+        if primary:
+            operand_sets.append((primary, True))
+        operand_sets.extend(
+            (candidate, False) for candidate in column.get("recompute_candidates", [])
         )
-        operand_sets.extend(column.get("recompute_candidates", []))
         proposals = []
-        for operands in operand_sets:
-            operator = explicit_operator or "unknown"
+        for operands, is_primary in operand_sets:
+            operator = (
+                explicit_operator if explicit_operator is not None and is_primary else "unknown"
+            )
             operand_contract_valid = (
                 bool(operands)
                 and len(operands) == len(set(operands))

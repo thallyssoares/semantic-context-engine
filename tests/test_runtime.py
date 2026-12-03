@@ -809,6 +809,11 @@ def test_runtime_emits_only_supported_ratio_of_sums_formula():
         "numerical_evidence_status": "not_measured",
         "approval_status": "approved",
     }
+    # Runtime validates and returns a human-approved expression; it does not
+    # execute that expression against the source. The direct DuckDB checks
+    # below independently test the generated SQL's zero-denominator behavior.
+    assert rate_detail["formula_contract"]["schema_status"] == "valid"
+    assert rate_detail["formula_contract"]["approval_status"] == "approved"
     import duckdb
 
     connection = duckdb.connect(":memory:")
