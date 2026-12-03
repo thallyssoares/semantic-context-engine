@@ -339,6 +339,22 @@ def test_formula_contract_preserves_legacy_unknown_and_requires_explicit_operato
         }
     )
     assert explicit.operands == ["den", "num"]
+    with pytest.raises(ValueError, match="conflicts with aggregation"):
+        FormulaContract.model_validate(
+            {
+                "operator": "sum",
+                "aggregation": "ratio_of_sums",
+                "operands": ["num"],
+            }
+        )
+    with pytest.raises(ValueError, match="conflicts with aggregation"):
+        FormulaContract.model_validate(
+            {
+                "operator": "ratio_of_sums",
+                "aggregation": "additive",
+                "operands": ["num", "den"],
+            }
+        )
 
 
 def test_pydantic_semantic_artifact_rejects_unknown_entity_field():

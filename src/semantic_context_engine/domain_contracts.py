@@ -126,6 +126,16 @@ class FormulaContract(BaseModel):
         operands = self.operands or self.recompute_from or []
         if self.operands and self.recompute_from and self.operands != self.recompute_from:
             raise ValueError("formula operands must preserve recompute_from order")
+        expected_aggregation = {
+            "sum": "additive",
+            "ratio_of_sums": "ratio_of_sums",
+        }.get(self.operator)
+        if (
+            expected_aggregation is not None
+            and self.aggregation is not None
+            and self.aggregation != expected_aggregation
+        ):
+            raise ValueError("formula operator conflicts with aggregation")
         if self.operator == "sum" and len(operands) != 1:
             raise ValueError("sum formula operator requires exactly one ordered operand")
         if self.operator == "ratio_of_sums" and len(operands) != 2:

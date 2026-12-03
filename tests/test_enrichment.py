@@ -519,6 +519,75 @@ def test_explicit_operator_uses_legacy_primary_refs_when_formula_operands_omitte
         conn.close()
 
 
+def test_explicit_formula_operands_are_included_in_slice_coverage_budget():
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE profiled(channel VARCHAR, num DOUBLE, den DOUBLE, rate DOUBLE)")
+        conn.execute("INSERT INTO profiled VALUES ('web',10,2,5),('store',12,3,4)")
+        objects = [
+            {
+                "key": "profiled",
+                "fqn": "main.profiled",
+                "discriminator_profiles": [
+                    {"column": "channel", "approved_values": ["web", "store"]}
+                ],
+            }
+        ]
+        columns = [
+            {
+                "name": name,
+                "family": "metrics",
+                "role": role,
+                "description": "",
+                "recompute_from": [],
+                "evidence": "synthetic",
+            }
+            for name, role in (
+                ("channel", "dimension"),
+                ("num", "additive_measure"),
+                ("den", "additive_measure"),
+                ("rate", "non_additive_measure"),
+            )
+        ]
+        rate = next(item for item in columns if item["name"] == "rate")
+        rate["formula_operator"] = "ratio_of_sums"
+        rate["formula_operands"] = ["num", "den"]
+
+        class CountingDuckDBSource(DuckDBSource):
+            def __init__(self, connection, specs):
+                super().__init__(connection, specs)
+                self.coverage_calls = []
+
+            def column_coverage_by_slice(self, structural, column, discriminator, values):
+                self.coverage_calls.append((column, discriminator))
+                return super().column_coverage_by_slice(structural, column, discriminator, values)
+
+        source = CountingDuckDBSource(conn, objects)
+        structural = normalize_object_metadata(source.describe("profiled"))
+        fake = DeterministicFakeLLM(
+            {
+                "families": {"columns": columns},
+                "synthesis": {"grain": ["channel"], "time_column": None, "limitations": []},
+            }
+        )
+        entity = enrich_object(
+            source,
+            structural,
+            fake,
+            query_budget=0,
+            formula_query_budget=2,
+        )
+        assert source.coverage_calls == [("den", "channel"), ("num", "channel")]
+        by_column = {item["column"]: item for item in entity.formula_coverage}
+        assert by_column["num"]["status"] == "measured"
+        assert by_column["den"]["status"] == "measured"
+        assert all(item["expected_slice_count"] == 2 for item in by_column.values())
+        rate_semantic = next(item for item in entity.to_dict()["columns"] if item["name"] == "rate")
+        assert rate_semantic["formula_proposals"][0]["coverage_status"] == "complete"
+    finally:
+        conn.close()
+
+
 def test_formula_proposal_marks_non_numeric_operand_schema_invalid(tmp_path):
     conn = duckdb.connect(":memory:")
     try:

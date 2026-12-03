@@ -749,6 +749,7 @@ def enrich_object(
             for col in columns.values()
             for operand in (
                 col["recompute_from"]
+                + col["formula_operands"]
                 + [ref for candidate in col["recompute_candidates"] for ref in candidate]
             )
         }
@@ -776,6 +777,7 @@ def enrich_object(
                                 "discriminator": profile["column"],
                                 "status": "unverified",
                                 "slices": [],
+                                "expected_slice_count": len(profile["approved_values"]),
                             }
                         )
                     else:
@@ -785,6 +787,7 @@ def enrich_object(
                                 "discriminator": profile["column"],
                                 "status": "measured",
                                 "slices": measured,
+                                "expected_slice_count": len(profile["approved_values"]),
                             }
                         )
         else:
@@ -794,6 +797,7 @@ def enrich_object(
                     "discriminator": profile["column"],
                     "status": "unverified",
                     "slices": [],
+                    "expected_slice_count": len(profile["approved_values"]),
                 }
                 for profile in profiles
                 for operand in requested_operands
