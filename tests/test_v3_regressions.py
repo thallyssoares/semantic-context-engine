@@ -960,13 +960,10 @@ def test_v303_aggregation_advice_never_claims_unspecified_measure_is_safe():
         },
     )[0]
     assert result["verdict"] == "warning_row_multiplication"
-    assert result["aggregate_first"] == "detail"
-    assert result["aggregation_safety"]["status"] == "conditional"
+    assert result["aggregate_first"] is None
+    assert result["aggregation_safety"]["status"] == "not_established"
     assert result["aggregation_safety"]["measure_specific_safety"] == "not_established"
-    assert any(
-        "ratios" in c
-        for c in result["aggregation_safety"]["recommended_preaggregation"]["conditions"]
-    )
+    assert result["aggregation_safety"]["recommended_preaggregation"] is None
 
 
 def test_v303_many_to_many_never_gets_aggregate_first_hint():

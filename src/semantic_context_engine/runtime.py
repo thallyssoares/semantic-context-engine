@@ -13,7 +13,29 @@ from typing import Any
 from semantic_context_engine.registry import Registry
 from semantic_context_engine.errors import safe_error_label
 from semantic_context_engine.models import StructuralSnapshot
-from semantic_context_engine.relations import measure_guidance_signature
+from semantic_context_engine.relations import (
+    measure_guidance_signature,
+    suppress_unverified_preaggregation_advice,
+)
+
+
+def _llm_annotations_status(rel: dict) -> str:
+    """Expose relation prose as explicitly non-authoritative metadata.
+
+    Legacy catalogs may have concatenated model-authored caution with
+    deterministic warnings and lack an origin marker. Keep that prose intact,
+    but do not claim it is absent or classify it as model-authored with
+    certainty.
+    """
+    marker = rel.get("llm_annotations_status")
+    if marker == "unverified" or rel.get("answers"):
+        return "unverified"
+    if marker == "not_provided":
+        return "not_provided"
+    caution = rel.get("caution")
+    if isinstance(caution, str) and caution.strip() and rel.get("origin") != "override":
+        return "indeterminate"
+    return "not_provided"
 
 
 def _verified_hierarchy_details(paths, evidence, valid_columns: set[str]) -> list[dict[str, Any]]:
@@ -576,26 +598,16 @@ class RuntimeView:
                     "measure guidance has no semantic basis signature; revalidate before use"
                 )
             aggregation_signature = row.get("aggregation_guidance_signature")
-            has_aggregation_advice = bool(
-                row.get("aggregate_first")
-                or isinstance(row.get("aggregation_safety"), dict)
-                and row["aggregation_safety"].get("recommended_preaggregation")
-            )
             expected_aggregation_signature = measure_guidance_signature(
                 row.get("source", ""),
                 row.get("target", ""),
                 self._semantic.get("entities", {}),
                 self._object_overrides(),
             )
-            if has_aggregation_advice and aggregation_signature != expected_aggregation_signature:
-                row["aggregate_first"] = None
-                row["recommended_preaggregation"] = None
-                row["aggregation_safety"] = {
-                    "status": "stale",
-                    "recommended_preaggregation": None,
-                    "measure_specific_safety": "not_established",
-                    "reason": "semantic basis changed; refresh relationship guidance before use",
-                }
+            row = suppress_unverified_preaggregation_advice(
+                row,
+                basis_changed=aggregation_signature != expected_aggregation_signature,
+            )
             if row.get("verdict") not in {
                 "accepted",
                 "warning_many_to_many",
@@ -708,6 +720,7 @@ class RuntimeView:
             "aggregation_safety": rel.get("aggregation_safety"),
             "orientacao_medidas": measure_guidance,
             "orientacao_medidas_status": rel.get("measure_guidance_status", "current"),
+            "anotacoes_llm_status": _llm_annotations_status(rel),
             "cuidado": rel.get("caution"),
             "serve_para": rel.get("answers", []),
             "servida": rel.get("served", False),
@@ -736,6 +749,7 @@ class RuntimeView:
             "aggregation_safety": rel.get("aggregation_safety"),
             "orientacao_medidas": measure_guidance,
             "orientacao_medidas_status": rel.get("measure_guidance_status", "current"),
+            "anotacoes_llm_status": _llm_annotations_status(rel),
             "match": metrics.get("source_match_rate"),
             "match_destino": metrics.get("target_match_rate"),
             "fanout": metrics.get("fanout"),

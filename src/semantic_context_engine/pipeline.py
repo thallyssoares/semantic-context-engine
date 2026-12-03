@@ -839,6 +839,7 @@ class RelationPipeline:
                 deterministic_candidates,
                 measure_guidance_signature,
                 refreshed_measure_guidance,
+                suppress_unverified_preaggregation_advice,
                 validate_candidates,
             )
             from semantic_context_engine.enrichment import _prompt_bundle_hash, _safe_identity
@@ -1226,6 +1227,7 @@ class RelationPipeline:
             aggregate_queries = 0
             aggregate_query_count_unknown = False
             processed_pairs: set[str] = set()
+            reused_candidate_ids: set[str] = set()
             for item in all_candidate_specs:
                 cid = candidate_identity(item)
                 token = pair_of(item)
@@ -1254,6 +1256,7 @@ class RelationPipeline:
                 if reusable:
                     result = dict(prior_result_by_id[cid])
                     result["candidate_id"] = cid
+                    reused_candidate_ids.add(cid)
                     latest_entities = (semantic_data or {}).get(
                         "entities", prior_semantic.get("entities", {})
                     )
@@ -1263,17 +1266,13 @@ class RelationPipeline:
                         latest_entities,
                         object_overrides,
                     )
-                    if (
-                        result.get("aggregation_guidance_signature")
-                        != expected_aggregation_signature
-                    ):
-                        result["aggregate_first"] = None
-                        result["aggregation_safety"] = {
-                            "status": "stale",
-                            "recommended_preaggregation": None,
-                            "measure_specific_safety": "not_established",
-                            "reason": "semantic basis changed; measured relationship metrics were reused",
-                        }
+                    result = suppress_unverified_preaggregation_advice(
+                        result,
+                        basis_changed=(
+                            result.get("aggregation_guidance_signature")
+                            != expected_aggregation_signature
+                        ),
+                    )
                     state = previous_state
                     if cid in legacy_reusable_ids and state is None:
                         state = (
@@ -1461,6 +1460,11 @@ class RelationPipeline:
             for rel in relation_results:
                 if not isinstance(rel, dict):
                     continue
+                # Persist explicit provenance only on newly generated records.
+                # Reused legacy rows may have merged deterministic and model
+                # caution with no origin marker, so preserve that uncertainty.
+                if rel.get("candidate_id") not in reused_candidate_ids:
+                    rel.setdefault("llm_annotations_status", "not_provided")
                 rel["measure_guidance"] = refreshed_measure_guidance(
                     rel,
                     current_entities,
@@ -1494,6 +1498,7 @@ class RelationPipeline:
                         continue
                     rel = by_id[annotation["id"]]
                     rel["answers"] = annotation["answers"]
+                    rel["llm_annotations_status"] = "unverified"
                     if annotation["caution"]:
                         rel["caution"] = (
                             rel["caution"] + "; " if rel["caution"] else ""

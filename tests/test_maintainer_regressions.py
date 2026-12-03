@@ -250,8 +250,9 @@ def test_reused_metrics_refresh_guidance_for_semantics_and_human_overrides(tmp_p
     first_relation = next(
         item for item in first_semantic["relationships"] if item.get("type") == "join"
     )
-    assert first_relation["aggregate_first"] == "fact", first_relation
-    assert first_relation["aggregation_safety"]["status"] == "conditional"
+    assert first_relation["aggregate_first"] is None, first_relation
+    assert first_relation["aggregation_safety"]["status"] == "not_established"
+    assert first_relation["aggregation_safety"]["recommended_preaggregation"] is None
     first_guidance = {item["column"]: item for item in first_relation["measure_guidance"]}
     assert first_guidance["amount"]["status"] == "conditional"
     assert first_guidance["rate"]["operands"] == ["sum_num", "sum_den"]
