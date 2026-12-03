@@ -19,6 +19,13 @@ from semantic_context_engine.relations import (
 )
 
 
+def _llm_annotations_status(rel: dict) -> str:
+    """Expose relation prose as explicitly non-authoritative metadata."""
+    if rel.get("llm_annotations_status") == "unverified" or rel.get("answers"):
+        return "unverified"
+    return "not_provided"
+
+
 def _verified_hierarchy_details(paths, evidence, valid_columns: set[str]) -> list[dict[str, Any]]:
     """Keep runtime paths only when every edge has non-vacuous verified evidence."""
     if not isinstance(paths, list) or not isinstance(evidence, list):
@@ -701,6 +708,7 @@ class RuntimeView:
             "aggregation_safety": rel.get("aggregation_safety"),
             "orientacao_medidas": measure_guidance,
             "orientacao_medidas_status": rel.get("measure_guidance_status", "current"),
+            "anotacoes_llm_status": _llm_annotations_status(rel),
             "cuidado": rel.get("caution"),
             "serve_para": rel.get("answers", []),
             "servida": rel.get("served", False),
@@ -729,6 +737,7 @@ class RuntimeView:
             "aggregation_safety": rel.get("aggregation_safety"),
             "orientacao_medidas": measure_guidance,
             "orientacao_medidas_status": rel.get("measure_guidance_status", "current"),
+            "anotacoes_llm_status": _llm_annotations_status(rel),
             "match": metrics.get("source_match_rate"),
             "match_destino": metrics.get("target_match_rate"),
             "fanout": metrics.get("fanout"),

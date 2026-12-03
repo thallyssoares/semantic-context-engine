@@ -1491,6 +1491,7 @@ class RelationPipeline:
                         continue
                     rel = by_id[annotation["id"]]
                     rel["answers"] = annotation["answers"]
+                    rel["llm_annotations_status"] = "unverified"
                     if annotation["caution"]:
                         rel["caution"] = (
                             rel["caution"] + "; " if rel["caution"] else ""
