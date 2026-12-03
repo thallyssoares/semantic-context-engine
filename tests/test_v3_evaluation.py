@@ -98,6 +98,15 @@ def test_v305_slice_coverage_only_selects_unique_complete_candidate_conservative
         selected_ticket = next(item for item in selected.columns if item["name"] == "ticket")
         assert selected_ticket["recompute_from"] == ["revenue", "orders"]
         assert selected_ticket["formula_choice_status"] == "unique_full_coverage"
+        proposal_coverage = selected_ticket["formula_proposals"]
+        assert any(
+            item["operands"] == ["revenue", "orders"] and item["coverage_status"] == "complete"
+            for item in proposal_coverage
+        )
+        assert any(
+            item["operands"] == ["revenue_alt", "orders"] and item["coverage_status"] == "partial"
+            for item in proposal_coverage
+        )
 
         ambiguous = enrich_object(
             source,

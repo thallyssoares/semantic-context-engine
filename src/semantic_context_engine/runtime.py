@@ -306,6 +306,7 @@ class RuntimeView:
                     "papel": co.get("role", sm.get("role")),
                     "familia": co.get("family", sm.get("family")),
                 }
+                merged["formula_proposals"] = sm.get("formula_proposals", [])
                 formula = co.get("formula", {})
                 refs = formula.get(
                     "recompute_from",
@@ -356,7 +357,7 @@ class RuntimeView:
                             valid_aggregation
                             and len(refs) == 2
                             and match is not None
-                            and {match.group(1), match.group(2)} == set(refs)
+                            and list(match.groups()) == refs
                         )
                     elif aggregation == "additive" and expression:
                         match = re.fullmatch(
@@ -388,6 +389,30 @@ class RuntimeView:
                         if aggregation:
                             merged["agregacao"] = aggregation
                         merged["formula_status"] = "schema_valid_unverified"
+                        operator = formula.get("operator", "unknown")
+                        if operator == "unknown":
+                            # Older reviewed overrides carry aggregation, not
+                            # operator. Map only those explicit supported
+                            # declarations; never infer from operand count.
+                            if aggregation == "ratio_of_sums":
+                                operator = "ratio_of_sums"
+                            elif aggregation == "additive" and expression:
+                                operator = "sum"
+                        merged["formula_contract"] = {
+                            "operator": operator,
+                            "operands": list(refs),
+                            "proposal_status": "proposed",
+                            "schema_status": "valid",
+                            "coverage_status": "measured"
+                            if any(
+                                item.get("column") in refs and item.get("status") == "measured"
+                                for item in fields.get("formula_coverage", [])
+                                if isinstance(item, dict)
+                            )
+                            else "unverified",
+                            "numerical_evidence_status": "not_measured",
+                            "approval_status": "approved",
+                        }
                     else:
                         conflicts.append(
                             {
@@ -446,6 +471,66 @@ class RuntimeView:
             out["hierarchy_details"] = hierarchy_details
             out["hierarchy_evidence"] = hierarchy_evidence
             out["formula_coverage"] = fields.get("formula_coverage", [])
+            # Recompute consistency at read time too, so persisted artifacts
+            # written before this field existed receive the same review signal.
+            # Human role/time overrides remain authoritative in the served view.
+            temporal_conflicts = [
+                dict(item)
+                for item in fields.get("temporal_conflicts", [])
+                if isinstance(item, dict)
+            ]
+            role_by_column = {item["coluna"]: item.get("papel") for item in columns_out}
+            for column_name, meta in obj.columns.items():
+                role = role_by_column.get(column_name)
+                structural_temporal = any(
+                    token in meta.data_type.upper() for token in ("DATE", "TIME", "TIMESTAMP")
+                )
+                if role is not None and structural_temporal != (role == "date"):
+                    candidate = {
+                        "column": column_name,
+                        "kind": "structural_type_role_conflict",
+                        "structural_type": meta.data_type,
+                        "proposed_role": role,
+                        "review_required": "true",
+                    }
+                    if candidate not in temporal_conflicts:
+                        temporal_conflicts.append(candidate)
+            effective_time_column = fields.get("time_column")
+            if effective_time_column in obj.columns and not any(
+                token in obj.columns[effective_time_column].data_type.upper()
+                for token in ("DATE", "TIME", "TIMESTAMP")
+            ):
+                candidate = {
+                    "column": effective_time_column,
+                    "kind": "time_column_type_conflict",
+                    "structural_type": obj.columns[effective_time_column].data_type,
+                    "proposed_role": str(role_by_column.get(effective_time_column, "unknown")),
+                    "review_required": "true",
+                }
+                if candidate not in temporal_conflicts:
+                    temporal_conflicts.append(candidate)
+            if effective_time_column in obj.columns and role_by_column.get(
+                effective_time_column
+            ) not in (
+                None,
+                "date",
+            ):
+                candidate = {
+                    "column": effective_time_column,
+                    "kind": "time_column_role_conflict",
+                    "structural_type": obj.columns[effective_time_column].data_type,
+                    "proposed_role": str(role_by_column[effective_time_column]),
+                    "review_required": "true",
+                }
+                if candidate not in temporal_conflicts:
+                    temporal_conflicts.append(candidate)
+            for conflict in temporal_conflicts:
+                conflict_column_key = conflict.get("column")
+                if conflict_column_key in override.get("columns", {}) or (
+                    conflict_column_key == effective_time_column and "time_column" in override
+                ):
+                    conflict["human_override_applied"] = "true"
+            out["temporal_conflicts"] = temporal_conflicts
             out["discriminator_grain_evidence"] = fields.get("discriminator_grain_evidence", [])
             out["discriminator_evidence"] = [
                 {

@@ -21,6 +21,61 @@ def _objects(source, keys):
     return {key: normalize_object_metadata(source.describe(key)) for key in keys}
 
 
+def test_measure_guidance_signature_tracks_formula_operator_and_ordered_operands():
+    entities = {
+        "fact": {
+            "grain": ["day", "store_id"],
+            "grain_check": {"status": "verified"},
+            "columns": [
+                {
+                    "name": "rate",
+                    "role": "non_additive_measure",
+                    "recompute_from": ["revenue", "orders"],
+                    "formula_choice_status": "unique_full_coverage",
+                    "formula_proposals": [
+                        {
+                            "operator": "ratio_of_sums",
+                            "operands": ["revenue", "orders"],
+                            "proposal_status": "proposed",
+                            "schema_status": "valid",
+                            "coverage_status": "complete",
+                            "numerical_evidence_status": "not_measured",
+                            "approval_status": "not_approved",
+                        }
+                    ],
+                }
+            ],
+        },
+        "stores": {"grain": ["store_id"], "grain_check": {"status": "verified"}, "columns": []},
+    }
+    signature = measure_guidance_signature("fact", "stores", entities, {})
+
+    reversed_operands = json.loads(json.dumps(entities))
+    reversed_operands["fact"]["columns"][0]["formula_proposals"][0]["operands"] = [
+        "orders",
+        "revenue",
+    ]
+    assert measure_guidance_signature("fact", "stores", reversed_operands, {}) != signature
+
+    changed_operator = json.loads(json.dumps(entities))
+    changed_operator["fact"]["columns"][0]["formula_proposals"][0]["operator"] = "unknown"
+    assert measure_guidance_signature("fact", "stores", changed_operator, {}) != signature
+
+    override = {
+        "fact": {
+            "columns": {
+                "rate": {
+                    "formula": {
+                        "aggregation": "ratio_of_sums",
+                        "recompute_from": ["revenue", "orders"],
+                    }
+                }
+            }
+        }
+    }
+    assert measure_guidance_signature("fact", "stores", entities, override) != signature
+
+
 def test_relationship_metrics_and_verdicts_use_aggregate_query(tmp_path):
     conn = duckdb.connect(":memory:")
     try:

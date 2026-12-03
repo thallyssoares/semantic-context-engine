@@ -12,6 +12,7 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     StrictStr,
+    model_validator,
 )
 
 
@@ -108,6 +109,28 @@ class FormulaContract(BaseModel):
     expression: str | None = None
     recompute_from: list[str] | None = None
     aggregation: Literal["additive", "ratio_of_sums", "non_additive"] | None = None
+    # Explicit, ordered formula proposal metadata. Legacy contracts default to
+    # unknown/not-checked; operand count is never used to infer an operator.
+    operator: Literal["sum", "ratio_of_sums", "unknown"] = "unknown"
+    operands: list[StrictStr] = Field(default_factory=list)
+    proposal_status: Literal["proposed", "not_proposed"] = "not_proposed"
+    schema_status: Literal["valid", "invalid", "not_checked"] = "not_checked"
+    coverage_status: Literal["complete", "partial", "measured", "unverified", "not_checked"] = (
+        "not_checked"
+    )
+    numerical_evidence_status: Literal["supported", "contradicted", "not_measured"] = "not_measured"
+    approval_status: Literal["approved", "not_approved"] = "not_approved"
+
+    @model_validator(mode="after")
+    def validate_operator_arity(self) -> "FormulaContract":
+        operands = self.operands or self.recompute_from or []
+        if self.operands and self.recompute_from and self.operands != self.recompute_from:
+            raise ValueError("formula operands must preserve recompute_from order")
+        if self.operator == "sum" and len(operands) != 1:
+            raise ValueError("sum formula operator requires exactly one ordered operand")
+        if self.operator == "ratio_of_sums" and len(operands) != 2:
+            raise ValueError("ratio_of_sums requires exactly two ordered operands")
+        return self
 
 
 class ColumnOverrideContract(BaseModel):
@@ -254,6 +277,7 @@ class SemanticColumnContract(BaseModel):
     recompute_candidates: list[list[StrictStr]] = Field(default_factory=list)
     formula_choice_status: StrictStr | None = None
     formula_candidate_evidence: dict[str, Any] = Field(default_factory=dict)
+    formula_proposals: list[FormulaContract] = Field(default_factory=list)
 
 
 class SemanticEntityContract(BaseModel):
@@ -273,6 +297,7 @@ class SemanticEntityContract(BaseModel):
     hierarchy_evidence: list[dict[str, Any]] = Field(default_factory=list)
     formula_coverage: list[dict[str, Any]] = Field(default_factory=list)
     discriminator_grain_evidence: list[dict[str, Any]] = Field(default_factory=list)
+    temporal_conflicts: list[dict[str, StrictStr]] = Field(default_factory=list)
 
 
 class RelationshipRecordContract(BaseModel):

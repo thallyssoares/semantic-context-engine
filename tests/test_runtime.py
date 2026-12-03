@@ -799,6 +799,16 @@ def test_runtime_emits_only_supported_ratio_of_sums_formula():
     formula = detail["objetos"][0]["taxas_nunca_somar"][0]
     assert formula["formula"] == "SUM(NUM) / NULLIF(SUM(DEN), 0)"
     assert formula["formula_status"] == "schema_valid_unverified"
+    rate_detail = detail["objetos"][0]["colunas"][0]
+    assert rate_detail["formula_contract"] == {
+        "operator": "ratio_of_sums",
+        "operands": ["NUM", "DEN"],
+        "proposal_status": "proposed",
+        "schema_status": "valid",
+        "coverage_status": "unverified",
+        "numerical_evidence_status": "not_measured",
+        "approval_status": "approved",
+    }
     import duckdb
 
     connection = duckdb.connect(":memory:")
@@ -845,4 +855,33 @@ def test_runtime_emits_only_supported_ratio_of_sums_formula():
     assert any(
         conflict["field"] == "formula" and conflict["reason"] == "formula_unverified_or_invalid"
         for conflict in unsafe_detail["override_conflicts"]
+    )
+
+    # Ordered operands must agree with the supported expression's numerator
+    # and denominator order; a set-equivalent permutation is still invalid.
+    registry.save_overrides(
+        {
+            "schema_version": 1,
+            "entities": {
+                "metrics": {
+                    "columns": {
+                        "RATE": {
+                            "formula": {
+                                "expression": "SUM(NUM) / SUM(DEN)",
+                                "recompute_from": ["DEN", "NUM"],
+                                "aggregation": "ratio_of_sums",
+                            }
+                        }
+                    }
+                }
+            },
+            "relationships": [],
+        }
+    )
+    order_mismatch = engine.load_view().as_tool()(["metrics"], columns=["RATE"])["data"]
+    mismatch_rate = order_mismatch["objetos"][0]["colunas"][0]
+    assert "formula" not in mismatch_rate and "formula_contract" not in mismatch_rate
+    assert any(
+        conflict["field"] == "formula" and conflict["reason"] == "formula_unverified_or_invalid"
+        for conflict in order_mismatch["override_conflicts"]
     )
