@@ -3,7 +3,7 @@
 import duckdb
 
 from semantic_context_engine.config import SemanticConfig, SemanticEngine
-from semantic_context_engine.enrichment import DeterministicFakeLLM
+from semantic_context_engine.enrichment import DeterministicFakeLLM, FamilyColumnOutput
 from semantic_context_engine.enrichment import enrich_object
 from semantic_context_engine.normalization import normalize_object_metadata
 from semantic_context_engine.registry import Registry
@@ -253,6 +253,46 @@ def test_provenance_redacts_untrusted_provider_identity():
         assert "credential=private" not in repr(entity.provenance)
     finally:
         conn.close()
+
+
+def test_family_output_keeps_recompute_candidates_optional_for_legacy_structured_llm():
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE sales(sales_id INTEGER, amount DOUBLE)")
+        source = DuckDBSource(conn, [{"key": "sales", "fqn": "main.sales"}])
+        structural = normalize_object_metadata(source.describe("sales"))
+
+        class LegacyOutputLLM(DeterministicFakeLLM):
+            def generate(self, stage, context, schema, *, timeout_seconds=30):
+                result = dict(
+                    super().generate(stage, context, schema, timeout_seconds=timeout_seconds)
+                )
+                if stage == "families":
+                    for column in result["columns"]:
+                        column.pop("recompute_candidates", None)
+                return result
+
+        entity = enrich_object(source, structural, LegacyOutputLLM())
+        assert all(column["recompute_candidates"] == [] for column in entity.columns)
+    finally:
+        conn.close()
+
+
+def test_family_role_schema_enumerates_supported_roles():
+    schema = FamilyColumnOutput.model_json_schema()
+    role_schema = schema["properties"]["role"]
+    assert role_schema["type"] == "string"
+    assert role_schema["enum"] == [
+        "dimension",
+        "id",
+        "date",
+        "additive_measure",
+        "non_additive_measure",
+        "flag",
+        "text",
+        "technical",
+    ]
+    assert "role" in schema["required"]
 
 
 def test_invalid_column_reference_blocks_enriched_publish(tmp_path):

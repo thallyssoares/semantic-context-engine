@@ -41,6 +41,66 @@ class SyncReportContract(BaseModel):
     failed: dict[str, Any] = Field(default_factory=dict)
     ddl_unavailable: list[dict[str, str]] = Field(default_factory=list)
     override_conflicts: list[dict[str, Any]] = Field(default_factory=list)
+    enrichment_diagnostics: list["EnrichmentDiagnosticContract"] = Field(default_factory=list)
+    semantic_execution: "SemanticExecutionContract | None" = None
+
+
+class EnrichmentDiagnosticContract(BaseModel):
+    """Safe structured details for a failed semantic compilation stage."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    object: StrictStr
+    stage: Literal[
+        "taxonomy", "families", "synthesis", "grain_correction", "persistence", "unknown_stage"
+    ]
+    category: Literal[
+        "semantic_validation",
+        "provider_authentication",
+        "provider_configuration",
+        "provider_request_rejected",
+        "transport_failure",
+        "rate_limited",
+        "unsupported_structured_output",
+        "incomplete_response",
+        "structured_output_parse_failure",
+        "pydantic_schema_validation_failure",
+        "source_failure",
+        "storage_failure",
+        "internal_error",
+    ]
+    code: StrictStr
+    retryable: StrictBool
+    attempts: StrictInt | None = None
+    http_status: StrictInt | None = None
+    expected_columns: StrictInt | None = None
+    classified_columns: StrictInt | None = None
+    invalid_count: StrictInt | None = None
+    missing_columns: list[StrictStr] = Field(default_factory=list)
+    columns: list[StrictStr] = Field(default_factory=list)
+    telemetry: dict[str, Any] = Field(default_factory=dict)
+
+
+class StageExecutionEventContract(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    object: StrictStr
+    stage: Literal[
+        "taxonomy",
+        "families",
+        "synthesis",
+        "grain_correction",
+        "persistence",
+        "relations",
+        "publication",
+        "unknown_stage",
+    ]
+    status: Literal["completed", "failed", "skipped", "unattempted"]
+    reason: StrictStr | None = None
+
+
+class SemanticExecutionContract(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    fail_fast: StrictBool
+    stages: list[StageExecutionEventContract] = Field(default_factory=list)
 
 
 class FormulaContract(BaseModel):
