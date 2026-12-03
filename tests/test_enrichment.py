@@ -604,8 +604,8 @@ def test_explicit_formula_operands_are_included_in_slice_coverage_budget():
         duplicate_rate = next(
             item for item in duplicated.to_dict()["columns"] if item["name"] == "rate"
         )
-        assert duplicate_rate["formula_proposals"][0]["coverage_status"] == "partial"
-        assert all(item["status"] == "measured" for item in duplicated.formula_coverage)
+        assert duplicate_rate["formula_proposals"][0]["coverage_status"] == "unverified"
+        assert all(item["status"] == "unverified" for item in duplicated.formula_coverage)
 
         def unidentified_slices(_structural, _column, _discriminator, _values):
             return [{"rows": 1, "non_null": 1}, {"rows": 1, "non_null": 1}]
@@ -621,7 +621,7 @@ def test_explicit_formula_operands_are_included_in_slice_coverage_budget():
         unidentified_rate = next(
             item for item in unidentified.to_dict()["columns"] if item["name"] == "rate"
         )
-        assert unidentified_rate["formula_proposals"][0]["coverage_status"] == "partial"
+        assert unidentified_rate["formula_proposals"][0]["coverage_status"] == "unverified"
 
         def conflicting_operand_domain(structural, column, discriminator, values):
             rows = measured_coverage(structural, column, discriminator, values)
@@ -645,6 +645,37 @@ def test_explicit_formula_operands_are_included_in_slice_coverage_budget():
         )
         assert conflicting_rate["formula_proposals"][0]["coverage_status"] == "partial"
         assert "unexpected" not in repr(conflicting.to_dict())
+        conflicting_by_column = {row["column"]: row for row in conflicting.formula_coverage}
+        assert conflicting_by_column["den"]["status"] == "unverified"
+        assert conflicting_by_column["num"]["status"] == "measured"
+
+        def approved_plus_unapproved(structural, column, discriminator, values):
+            rows = measured_coverage(structural, column, discriminator, values)
+            return rows + [
+                {
+                    "slice": "synthetic_private_unapproved_value",
+                    "rows": 9,
+                    "non_null": 9,
+                    "private_payload": "must-not-persist",
+                }
+            ]
+
+        source.column_coverage_by_slice = approved_plus_unapproved
+        extra_unapproved = enrich_object(
+            source,
+            structural,
+            fake,
+            query_budget=0,
+            formula_query_budget=2,
+        )
+        extra_rate = next(
+            item for item in extra_unapproved.to_dict()["columns"] if item["name"] == "rate"
+        )
+        assert extra_rate["formula_proposals"][0]["coverage_status"] == "unverified"
+        assert all(item["status"] == "unverified" for item in extra_unapproved.formula_coverage)
+        serialized = repr(extra_unapproved.to_dict())
+        assert "synthetic_private_unapproved_value" not in serialized
+        assert "must-not-persist" not in serialized
     finally:
         conn.close()
 

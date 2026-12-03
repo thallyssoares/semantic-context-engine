@@ -97,33 +97,42 @@ def _coverage_slices_complete(slices: Any, expected_count: Any) -> bool:
     return len(identities) == len(set(identities))
 
 
-def _approved_slice_identities(fields: dict[str, Any], discriminator: str) -> set[str] | None:
-    """Return an existing approved slice domain, or None if it is ambiguous.
+def _approved_discriminator_domains(fields: dict[str, Any]) -> dict[str, set[str]] | None:
+    """Read all approved discriminator domains from existing policy evidence.
 
-    These values already exist in discriminator grain evidence; formula
-    coverage must not persist another copy of the allowlist.
+    Return None when persisted evidence is malformed or contradictory. These
+    allowlists already exist in discriminator grain evidence; formula coverage
+    must not persist another copy.
     """
     source_rows = fields.get("discriminator_grain_evidence", [])
     if not isinstance(source_rows, list):
         return None
-    rows = [
-        row
-        for row in source_rows
-        if isinstance(row, dict) and row.get("discriminator") == discriminator
-    ]
-    if not rows:
-        return None
-    domains = [row.get("approved_values") for row in rows]
-    first = domains[0]
-    if (
-        not isinstance(first, list)
-        or not first
-        or any(not isinstance(value, str) for value in first)
-        or len(first) != len(set(first))
-        or any(domain != first for domain in domains[1:])
-    ):
-        return None
-    return set(first)
+    domains: dict[str, set[str]] = {}
+    for row in source_rows:
+        if not isinstance(row, dict):
+            return None
+        discriminator = row.get("discriminator")
+        values = row.get("approved_values")
+        if (
+            not isinstance(discriminator, str)
+            or not discriminator
+            or not isinstance(values, list)
+            or not values
+            or any(not isinstance(value, str) for value in values)
+            or len(values) != len(set(values))
+        ):
+            return None
+        domain = set(values)
+        if discriminator in domains and domains[discriminator] != domain:
+            return None
+        domains[discriminator] = domain
+    return domains
+
+
+def _approved_slice_identities(fields: dict[str, Any], discriminator: str) -> set[str] | None:
+    """Return one approved domain, or None if persisted evidence is ambiguous."""
+    domains = _approved_discriminator_domains(fields)
+    return domains.get(discriminator) if domains is not None else None
 
 
 def _safe_formula_coverage(fields: dict[str, Any], valid_columns: set[str]) -> list[dict[str, Any]]:
@@ -616,13 +625,11 @@ class RuntimeView:
                         measured_rows = [
                             item for item in coverage_rows if item.get("status") == "measured"
                         ]
-                        expected_discriminators = {
-                            item.get("discriminator")
-                            for item in coverage_rows
-                            if isinstance(item.get("discriminator"), str)
-                        }
+                        approved_domains = _approved_discriminator_domains(fields)
+                        expected_discriminators = (
+                            set(approved_domains) if approved_domains is not None else set()
+                        )
                         coverage_complete = bool(refs) and bool(expected_discriminators)
-                        identity_sets: list[set[str]] = []
                         for ref in refs:
                             operand_rows = [
                                 item for item in coverage_rows if item.get("column") == ref
@@ -646,7 +653,11 @@ class RuntimeView:
                                 expected_count = (
                                     evidence.get("expected_slice_count") if evidence else None
                                 )
-                                approved_ids = _approved_slice_identities(fields, discriminator)
+                                approved_ids = (
+                                    approved_domains.get(discriminator)
+                                    if approved_domains is not None
+                                    else None
+                                )
                                 slice_ids = (
                                     {
                                         item["slice"]
@@ -665,12 +676,6 @@ class RuntimeView:
                                     or slice_ids != approved_ids
                                 ):
                                     coverage_complete = False
-                                else:
-                                    identity_sets.append(slice_ids)
-                        if identity_sets and any(
-                            identities != identity_sets[0] for identities in identity_sets[1:]
-                        ):
-                            coverage_complete = False
                         coverage_status = (
                             "complete"
                             if coverage_complete

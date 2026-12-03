@@ -144,27 +144,47 @@ def _slice_rows_cover_approved_values(slices: Any, approved_values: list[str]) -
     return True
 
 
-def _safe_coverage_slices(measured: Any, approved_values: list[str]) -> list[dict[str, Any]]:
-    """Persist only allowlisted slice identities and aggregate count fields."""
+def _safe_coverage_slices(
+    measured: Any, approved_values: list[str]
+) -> tuple[list[dict[str, Any]], bool]:
+    """Persist allowlisted aggregates and report whether adapter rows were valid.
+
+    Invalid identities and unexpected payload fields are discarded, but also
+    make the evidence unverified so filtering cannot turn a malformed result
+    into a complete measurement.
+    """
     if not isinstance(measured, list):
-        return []
+        return [], False
     approved = set(approved_values)
     safe_rows = []
+    valid = True
+    seen: set[str] = set()
     for row in measured:
         if not isinstance(row, dict):
+            valid = False
             continue
         identity = row.get("slice")
-        if not isinstance(identity, str) or identity not in approved:
+        if (
+            not isinstance(identity, str)
+            or identity not in approved
+            or identity in seen
+            or set(row) != {"slice", "rows", "non_null"}
+        ):
+            valid = False
             continue
+        seen.add(identity)
         rows = row.get("rows")
         non_null = row.get("non_null")
+        if type(rows) is not int or rows < 0 or type(non_null) is not int or non_null < 0:
+            valid = False
+            continue
         safe_row: dict[str, Any] = {"slice": identity}
-        if type(rows) is int and rows >= 0:
-            safe_row["rows"] = rows
-        if type(non_null) is int and non_null >= 0:
-            safe_row["non_null"] = non_null
+        safe_row["rows"] = rows
+        safe_row["non_null"] = non_null
         safe_rows.append(safe_row)
-    return safe_rows
+    if seen != approved:
+        valid = False
+    return safe_rows, valid
 
 
 LLM_TIMEOUT_SECONDS = 30
@@ -835,14 +855,15 @@ def enrich_object(
                             }
                         )
                     else:
+                        safe_slices, coverage_valid = _safe_coverage_slices(
+                            measured, profile["approved_values"]
+                        )
                         formula_coverage.append(
                             {
                                 "column": operand,
                                 "discriminator": profile["column"],
-                                "status": "measured",
-                                "slices": _safe_coverage_slices(
-                                    measured, profile["approved_values"]
-                                ),
+                                "status": "measured" if coverage_valid else "unverified",
+                                "slices": safe_slices,
                                 "expected_slice_count": len(profile["approved_values"]),
                             }
                         )

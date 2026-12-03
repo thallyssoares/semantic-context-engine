@@ -28,6 +28,7 @@ def _published_formula_catalog(tmp_path):
                 "NUM": "DOUBLE",
                 "DEN": "DOUBLE",
                 "CHANNEL": "VARCHAR",
+                "REGION": "VARCHAR",
                 "ID": "INTEGER",
             },
             "ddl_raw": "",
@@ -60,6 +61,7 @@ def _published_formula_catalog(tmp_path):
                         ("NUM", "additive_measure"),
                         ("DEN", "additive_measure"),
                         ("CHANNEL", "dimension"),
+                        ("REGION", "dimension"),
                         ("ID", "id"),
                     )
                 ]
@@ -248,7 +250,12 @@ def test_runtime_fails_closed_for_invalid_persisted_formula_metadata(
 
 
 def _runtime_coverage_status(
-    tmp_path, coverage_rows, *, approved_values=("web", "store"), include_result=False
+    tmp_path,
+    coverage_rows,
+    *,
+    approved_values=("web", "store"),
+    approved_domains=None,
+    include_result=False,
 ):
     cfg, registry, _engine = _published_formula_catalog(tmp_path)
     registry.save_overrides(
@@ -266,14 +273,18 @@ def _runtime_coverage_status(
     entity["formula_coverage"] = coverage_rows
     # Approved slice IDs already exist in the persisted discriminator policy
     # evidence. Reuse those IDs instead of adding another persisted copy.
-    if approved_values is not None:
+    domains = approved_domains
+    if domains is None and approved_values is not None:
+        domains = {"CHANNEL": approved_values}
+    if domains is not None:
         entity["discriminator_grain_evidence"] = [
             {
-                "discriminator": "CHANNEL",
-                "approved_values": list(approved_values),
+                "discriminator": discriminator,
+                "approved_values": list(values),
                 "status": "verified",
                 "slices": [],
             }
+            for discriminator, values in domains.items()
         ]
     active = registry.load_active()
     registry.storage.write_json(
@@ -303,6 +314,78 @@ def test_runtime_requires_same_approved_slice_domain_across_formula_operands(tmp
         [evidence("NUM", ["web", "store"]), evidence("DEN", ["web", "other"])],
     )
     assert status == "partial"
+
+
+def test_runtime_compares_slice_identities_within_each_discriminator(tmp_path):
+    domains = {"CHANNEL": ("web", "store"), "REGION": ("north", "south")}
+    coverage = [
+        {
+            "column": operand,
+            "discriminator": discriminator,
+            "status": "measured",
+            "expected_slice_count": len(identities),
+            "slices": [{"slice": identity, "rows": 1, "non_null": 1} for identity in identities],
+        }
+        for operand in ("NUM", "DEN")
+        for discriminator, identities in domains.items()
+    ]
+
+    status = _runtime_coverage_status(
+        tmp_path, coverage, approved_domains=domains, approved_values=None
+    )
+    assert status == "complete"
+
+
+def test_runtime_requires_every_approved_discriminator_domain(tmp_path):
+    domains = {"CHANNEL": ("web", "store"), "REGION": ("north", "south")}
+    coverage = [
+        {
+            "column": operand,
+            "discriminator": "CHANNEL",
+            "status": "measured",
+            "expected_slice_count": 2,
+            "slices": [
+                {"slice": identity, "rows": 1, "non_null": 1} for identity in domains["CHANNEL"]
+            ],
+        }
+        for operand in ("NUM", "DEN")
+    ]
+
+    status = _runtime_coverage_status(
+        tmp_path, coverage, approved_domains=domains, approved_values=None
+    )
+    assert status == "partial"
+
+
+def test_runtime_preserves_invalid_identity_flag_when_sanitizing_coverage(tmp_path):
+    coverage = [
+        {
+            "column": operand,
+            "discriminator": "CHANNEL",
+            "status": "measured",
+            "expected_slice_count": 2,
+            "slices": [
+                {"slice": "web", "rows": 1, "non_null": 1},
+                {"slice": "store", "rows": 1, "non_null": 1},
+                {
+                    "slice": "private-unapproved-marker",
+                    "rows": 99,
+                    "non_null": 99,
+                    "payload": "secret-marker",
+                },
+            ],
+        }
+        for operand in ("NUM", "DEN")
+    ]
+    result = _runtime_coverage_status(tmp_path, coverage, include_result=True)
+    row = result["colunas"][0]
+    assert row["formula_contract"]["coverage_status"] == "partial"
+    assert "private-unapproved-marker" not in repr(result)
+    assert "secret-marker" not in repr(result)
+    assert all(
+        item["status"] == "unverified" and len(item["slices"]) == 2
+        for item in result["formula_coverage"]
+    )
 
 
 def test_runtime_legacy_count_only_coverage_is_not_complete(tmp_path):
