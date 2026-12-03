@@ -552,6 +552,12 @@ def test_v3_grain_change_invalidates_preaggregation_guidance_and_reuses_metrics(
             initial_semantic["entities"],
             {},
         )
+        # Older catalogs could merge model-authored caution into the same
+        # field as deterministic warnings without persisting its origin.
+        legacy_caution = "Legacy caution with unknown authorship"
+        initial["caution"] = legacy_caution
+        initial["answers"] = []
+        initial.pop("llm_annotations_status", None)
         active = registry.load_active()
         registry.storage.write_json(
             f"{cfg.namespace}/snapshots/{active.version}/semantic.json", initial_semantic
@@ -569,6 +575,8 @@ def test_v3_grain_change_invalidates_preaggregation_guidance_and_reuses_metrics(
             and row.get("target_keys") == ["store_id"]
         )
         assert sanitized_legacy["metrics"] == initial["metrics"]
+        assert sanitized_legacy.get("llm_annotations_status") is None
+        assert legacy_caution in sanitized_legacy["caution"]
         assert sanitized_legacy["aggregate_first"] is None
         assert sanitized_legacy["aggregation_safety"]["recommended_preaggregation"] is None
         assert sanitized_legacy["aggregation_safety"]["status"] == "not_established"
@@ -583,6 +591,8 @@ def test_v3_grain_change_invalidates_preaggregation_guidance_and_reuses_metrics(
             and row["chaves_destino"] == ["store_id"]
         )
         assert before_relation["agregar_antes"] is None, before_relation
+        assert before_relation["anotacoes_llm_status"] == "indeterminate", before_relation
+        assert legacy_caution in before_relation["cuidado"]
 
         # Both grains remain verified, but adding sale_month means the target
         # pre-aggregation proposal no longer matches the current source grain.
