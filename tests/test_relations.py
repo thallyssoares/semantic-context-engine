@@ -529,9 +529,9 @@ def test_v3_grain_change_invalidates_preaggregation_guidance_and_reuses_metrics(
             and row.get("target_keys") == ["store_id"]
         )
         assert "aggregation_safety" in initial, initial
-        initial_advice = initial["aggregation_safety"]["recommended_preaggregation"]
-        assert initial_advice["side"] == "targets", initial
-        assert initial["aggregate_first"] == "targets"
+        assert initial["aggregation_safety"]["recommended_preaggregation"] is None
+        assert initial["aggregation_safety"]["status"] == "not_established"
+        assert initial["aggregate_first"] is None
         initial_metric_call_count = len(metric_calls)
         assert initial_metric_call_count >= 1
 
@@ -544,7 +544,7 @@ def test_v3_grain_change_invalidates_preaggregation_guidance_and_reuses_metrics(
             and row["chaves_origem"] == ["store_id"]
             and row["chaves_destino"] == ["store_id"]
         )
-        assert before_relation["agregar_antes"] == "targets", before_relation
+        assert before_relation["agregar_antes"] is None, before_relation
 
         # Both grains remain verified, but adding sale_month means the target
         # pre-aggregation proposal no longer matches the current source grain.
@@ -583,6 +583,124 @@ def test_v3_grain_change_invalidates_preaggregation_guidance_and_reuses_metrics(
         assert after_relation["aggregation_safety"]["recommended_preaggregation"] is None
         assert after_relation["aggregation_safety"]["status"] == "stale"
         assert len(metric_calls) == initial_metric_call_count, metric_calls
+    finally:
+        conn.close()
+
+
+def test_snapshot_inventory_keeps_valid_directional_joins_without_generic_preaggregation():
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE stores(store_id INTEGER)")
+        conn.execute("INSERT INTO stores VALUES (1), (2)")
+        conn.execute("CREATE TABLE products(product_id INTEGER)")
+        conn.execute("INSERT INTO products VALUES (10), (20)")
+        conn.execute(
+            "CREATE TABLE daily_inventory("
+            "day DATE, store_id INTEGER, product_id INTEGER, "
+            "snapshot_at TIMESTAMP, on_hand INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO daily_inventory VALUES "
+            "('2026-01-01', 1, 10, '2026-01-02 00:00:00', 5), "
+            "('2026-01-01', 1, 10, '2026-01-03 00:00:00', 3), "
+            "('2026-01-01', 2, 20, '2026-01-02 00:00:00', 7), "
+            "('2026-01-01', 2, 20, '2026-01-03 00:00:00', 4)"
+        )
+        keys = ("stores", "products", "daily_inventory")
+        specs = [{"key": key, "fqn": f"main.{key}"} for key in keys]
+        source = DuckDBSource(conn, specs)
+        objects = _objects(source, keys)
+        candidates = [
+            {
+                "source": "daily_inventory",
+                "target": "stores",
+                "source_keys": ["store_id"],
+                "target_keys": ["store_id"],
+                "type": "join",
+            },
+            {
+                "source": "stores",
+                "target": "daily_inventory",
+                "source_keys": ["store_id"],
+                "target_keys": ["store_id"],
+                "type": "join",
+            },
+            {
+                "source": "daily_inventory",
+                "target": "products",
+                "source_keys": ["product_id"],
+                "target_keys": ["product_id"],
+                "type": "join",
+            },
+            {
+                "source": "products",
+                "target": "daily_inventory",
+                "source_keys": ["product_id"],
+                "target_keys": ["product_id"],
+                "type": "join",
+            },
+        ]
+        entities = {
+            "stores": {"grain": ["store_id"], "grain_check": {"status": "verified"}},
+            "products": {"grain": ["product_id"], "grain_check": {"status": "verified"}},
+            "daily_inventory": {
+                "grain": ["day", "store_id", "product_id", "snapshot_at"],
+                "grain_check": {"status": "verified"},
+                "columns": [{"name": "on_hand", "role": "additive_measure"}],
+            },
+        }
+
+        results = validate_candidates(
+            source,
+            objects,
+            candidates,
+            min_match_rate=0.99,
+            query_budget_per_pair=2,
+            entities=entities,
+        )
+
+        by_direction = {(row["source"], row["target"]): row for row in results}
+        for dimension in ("stores", "products"):
+            forward = by_direction[("daily_inventory", dimension)]
+            reverse = by_direction[(dimension, "daily_inventory")]
+            assert forward["verdict"] == "accepted" and forward["served"] is True, forward
+            assert reverse["verdict"] == "warning_one_to_many" and reverse["served"] is True, (
+                reverse
+            )
+            assert forward["metrics"]["source_match_rate"] == 1.0
+            assert forward["metrics"]["target_match_rate"] == 1.0
+            assert forward["metrics"]["source_fanout"] == 1.0
+            assert forward["metrics"]["target_fanout"] == 2.0
+            assert reverse["metrics"]["source_fanout"] == 2.0
+            assert reverse["metrics"]["target_fanout"] == 1.0
+            for row in (forward, reverse):
+                assert row["aggregate_first"] is None, row
+                assert row["aggregation_safety"]["status"] == "not_established", row
+                assert row["aggregation_safety"]["recommended_preaggregation"] is None, row
+                assert row["aggregation_safety"]["measure_specific_safety"] == "not_established", (
+                    row
+                )
+
+        unverified_entities = {
+            **entities,
+            "daily_inventory": {
+                **entities["daily_inventory"],
+                "grain_check": {"status": "not_established"},
+            },
+        }
+        unverified = validate_candidates(
+            source,
+            objects,
+            candidates,
+            min_match_rate=0.99,
+            query_budget_per_pair=2,
+            entities=unverified_entities,
+        )
+        assert all(row["served"] is True for row in unverified), unverified
+        assert all(row["aggregate_first"] is None for row in unverified), unverified
+        assert all(
+            row["aggregation_safety"]["recommended_preaggregation"] is None for row in unverified
+        ), unverified
     finally:
         conn.close()
 

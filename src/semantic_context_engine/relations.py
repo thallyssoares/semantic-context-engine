@@ -984,81 +984,20 @@ def validate_candidates(
                 base["verdict"] = "warning_row_multiplication"
             left_entity = (entities or {}).get(left_key, {})
             right_entity = (entities or {}).get(right_key, {})
-            left_check = left_entity.get("grain_check", {}).get("status")
-            right_check = right_entity.get("grain_check", {}).get("status")
-            left_grain = (
-                set(left_entity.get("grain", []))
-                if left_check in {"verified", "corrected"}
-                else set()
-            )
-            right_grain = (
-                set(right_entity.get("grain", []))
-                if right_check in {"verified", "corrected"}
-                else set()
-            )
-            left_extra = left_grain - set(candidate["source_keys"])
-            right_extra = right_grain - set(candidate["target_keys"])
-            # Grain/fanout alone do not prove that a measure is additive or
-            # that reducing one side preserves the intended time grain. Keep
-            # the legacy field, but populate it only for a narrow exact-key,
-            # verified many-to-one pattern; publish a metric-agnostic
-            # conditional warning for every other multiplication case.
-            recommendation = None
-            if (
-                left_check in {"verified", "corrected"}
-                and right_check in {"verified", "corrected"}
-                and candidate.get("type") == "join"
-                and not candidate.get("transformations")
-                and not candidate.get("conditions")
-                and metrics["cardinality"] == "N:1"
-                and left_extra
-                and right_grain == set(candidate["target_keys"])
-            ):
-                recommendation = {
-                    "side": left_key,
-                    "required_grain": list(candidate["source_keys"]),
-                    "conditions": [
-                        "exact key mappings only; no temporal transformation was verified",
-                        "sum only additive measures after checking their definitions",
-                        "ratios and repeated/non-additive measures require separate handling",
-                    ],
-                }
-            elif (
-                left_check in {"verified", "corrected"}
-                and right_check in {"verified", "corrected"}
-                and candidate.get("type") == "join"
-                and not candidate.get("transformations")
-                and not candidate.get("conditions")
-                and metrics["cardinality"] == "1:N"
-                and right_extra
-                and left_grain == set(candidate["source_keys"])
-            ):
-                recommendation = {
-                    "side": right_key,
-                    "required_grain": list(candidate["target_keys"]),
-                    "conditions": [
-                        "exact key mappings only; no temporal transformation was verified",
-                        "sum only additive measures after checking their definitions",
-                        "ratios and repeated/non-additive measures require separate handling",
-                    ],
-                }
-            if recommendation is not None:
-                base["aggregate_first"] = recommendation["side"]
-                base["aggregation_safety"] = {
-                    "status": "conditional",
-                    "recommended_preaggregation": recommendation,
-                    "measure_specific_safety": "not_established",
-                }
-            else:
-                base["aggregation_safety"] = {
-                    "status": "not_established",
-                    "recommended_preaggregation": None,
-                    "measure_specific_safety": "not_established",
-                    "reason": (
-                        "fanout or grain evidence is insufficient to establish a safe "
-                        "pre-aggregation for an unspecified measure and target grain"
-                    ),
-                }
+            # Verified grain and measured fanout establish join behavior, not
+            # that any particular measure is additive or safe to collapse.
+            # Never emit generic pre-aggregation advice until measure-specific
+            # semantics and the consumer's target grain have been established.
+            base["aggregate_first"] = None
+            base["aggregation_safety"] = {
+                "status": "not_established",
+                "recommended_preaggregation": None,
+                "measure_specific_safety": "not_established",
+                "reason": (
+                    "measured join fanout does not establish measure-specific safety "
+                    "or a consumer target grain"
+                ),
+            }
             base["served"] = True
             cardinality = metrics["cardinality"]
             if cardinality == "1:N":
@@ -1071,10 +1010,7 @@ def validate_candidates(
                 risk = "1:1 relationship with directional fanout reported above one"
             else:
                 risk = "join direction has measured row multiplication"
-            base["caution"] = (
-                risk + "; any pre-aggregation hint is conditional and does not establish "
-                "measure-specific safety"
-            )
+            base["caution"] = risk + "; measure-specific pre-aggregation safety is not established"
         elif good:
             base["verdict"] = "accepted"
             base["served"] = True
