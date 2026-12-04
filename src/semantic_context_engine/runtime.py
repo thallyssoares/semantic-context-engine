@@ -79,6 +79,151 @@ def _verified_hierarchy_details(paths, evidence, valid_columns: set[str]) -> lis
     return details
 
 
+def _coverage_slices_complete(slices: Any, expected_count: Any) -> bool:
+    """Treat ambiguous or duplicate slice identities as incomplete evidence."""
+    if type(expected_count) is not int or expected_count <= 0:
+        return False
+    if not isinstance(slices, list) or len(slices) != expected_count:
+        return False
+    identities: list[str] = []
+    for row in slices:
+        if not isinstance(row, dict) or not isinstance(row.get("slice"), str):
+            return False
+        rows = row.get("rows")
+        non_null = row.get("non_null")
+        if type(rows) is not int or type(non_null) is not int or rows <= 0 or rows != non_null:
+            return False
+        identities.append(row["slice"])
+    return len(identities) == len(set(identities))
+
+
+def _approved_discriminator_domains(fields: dict[str, Any]) -> dict[str, set[str]] | None:
+    """Read all approved discriminator domains from existing policy evidence.
+
+    Return None when persisted evidence is malformed or contradictory. These
+    allowlists already exist in discriminator grain evidence; formula coverage
+    must not persist another copy.
+    """
+    source_rows = fields.get("discriminator_grain_evidence", [])
+    if not isinstance(source_rows, list):
+        return None
+    domains: dict[str, set[str]] = {}
+    for row in source_rows:
+        if not isinstance(row, dict):
+            return None
+        discriminator = row.get("discriminator")
+        values = row.get("approved_values")
+        if (
+            not isinstance(discriminator, str)
+            or not discriminator
+            or not isinstance(values, list)
+            or not values
+            or any(not isinstance(value, str) for value in values)
+            or len(values) != len(set(values))
+        ):
+            return None
+        domain = set(values)
+        if discriminator in domains and domains[discriminator] != domain:
+            return None
+        domains[discriminator] = domain
+    return domains
+
+
+def _approved_slice_identities(fields: dict[str, Any], discriminator: str) -> set[str] | None:
+    """Return one approved domain, or None if persisted evidence is ambiguous."""
+    domains = _approved_discriminator_domains(fields)
+    return domains.get(discriminator) if domains is not None else None
+
+
+def _safe_formula_coverage(fields: dict[str, Any], valid_columns: set[str]) -> list[dict[str, Any]]:
+    """Project persisted coverage without exposing unapproved slice values."""
+    source_rows = fields.get("formula_coverage", [])
+    if not isinstance(source_rows, list):
+        return []
+    safe_rows = []
+    for row in source_rows:
+        if not isinstance(row, dict):
+            continue
+        column = row.get("column")
+        discriminator = row.get("discriminator")
+        if (
+            not isinstance(column, str)
+            or column not in valid_columns
+            or not isinstance(discriminator, str)
+            or discriminator not in valid_columns
+        ):
+            continue
+        approved = _approved_slice_identities(fields, discriminator)
+        slices = row.get("slices")
+        safe_slices = []
+        invalid_identity = approved is None or not isinstance(slices, list)
+        seen: set[str] = set()
+        if isinstance(slices, list):
+            for item in slices:
+                if not isinstance(item, dict):
+                    invalid_identity = True
+                    continue
+                identity = item.get("slice")
+                if (
+                    not isinstance(identity, str)
+                    or approved is None
+                    or identity not in approved
+                    or identity in seen
+                ):
+                    invalid_identity = True
+                    continue
+                seen.add(identity)
+                safe_item: dict[str, Any] = {"slice": identity}
+                for count_key in ("rows", "non_null"):
+                    count = item.get(count_key)
+                    if type(count) is int and count >= 0:
+                        safe_item[count_key] = count
+                    else:
+                        invalid_identity = True
+                safe_slices.append(safe_item)
+        expected_count = row.get("expected_slice_count")
+        status = row.get("status")
+        if status == "measured" and approved is not None and seen != approved:
+            invalid_identity = True
+        safe_row: dict[str, Any] = {
+            "column": column,
+            "discriminator": discriminator,
+            "status": (
+                status
+                if isinstance(status, str)
+                and status in {"measured", "unverified", "unsupported"}
+                and not invalid_identity
+                else "unverified"
+            ),
+            "slices": safe_slices,
+        }
+        if type(expected_count) is int and expected_count >= 0:
+            safe_row["expected_slice_count"] = expected_count
+        safe_rows.append(safe_row)
+    grouped_indices: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for index, row in enumerate(safe_rows):
+        grouped_indices[(row["column"], row["discriminator"])].append(index)
+    duplicate_indices: set[int] = set()
+    for indices in grouped_indices.values():
+        if len(indices) < 2:
+            continue
+        signatures = [
+            (
+                safe_rows[index]["status"],
+                safe_rows[index].get("expected_slice_count"),
+                safe_rows[index]["slices"],
+            )
+            for index in indices
+        ]
+        if any(signature != signatures[0] for signature in signatures[1:]):
+            for index in indices:
+                safe_rows[index]["status"] = "unverified"
+                safe_rows[index]["slices"] = []
+        else:
+            duplicate_indices.update(indices[1:])
+    return [row for index, row in enumerate(safe_rows) if index not in duplicate_indices]
+
+
 def _synchronized(method):
     @wraps(method)
     def wrapper(self, *args, **kwargs):
@@ -306,17 +451,52 @@ class RuntimeView:
                     "papel": co.get("role", sm.get("role")),
                     "familia": co.get("family", sm.get("family")),
                 }
-                formula = co.get("formula", {})
-                refs = formula.get(
-                    "recompute_from",
-                    co.get("recompute_from", sm.get("recompute_from", [])),
+                merged["formula_proposals"] = sm.get("formula_proposals", [])
+                # Old persisted model output may contain operand lists without
+                # explicit proposal metadata. Expose that only as an unknown,
+                # unapproved proposal; never promote it to human approval.
+                legacy_refs = sm.get("recompute_from", [])
+                if (
+                    not merged["formula_proposals"]
+                    and isinstance(legacy_refs, list)
+                    and legacy_refs
+                ):
+                    merged["formula_proposals"] = [
+                        {
+                            "operator": "unknown",
+                            "operands": list(legacy_refs),
+                            "proposal_status": "proposed",
+                            "schema_status": "not_checked",
+                            "coverage_status": "not_checked",
+                            "numerical_evidence_status": "not_measured",
+                            "approval_status": "not_approved",
+                        }
+                    ]
+                raw_formula = co.get("formula")
+                formula = raw_formula if isinstance(raw_formula, dict) else {}
+                has_human_formula = bool(formula) or bool(co.get("recompute_from"))
+                reference_definitions: list[Any] = []
+                for owner, field_name in (
+                    (formula, "operands"),
+                    (formula, "recompute_from"),
+                    (co, "recompute_from"),
+                ):
+                    if field_name in owner and owner[field_name] is not None:
+                        reference_definitions.append(owner[field_name])
+                refs = reference_definitions[0] if reference_definitions else []
+                references_consistent = all(
+                    candidate == refs for candidate in reference_definitions[1:]
                 )
                 expression = formula.get("expression")
                 aggregation = formula.get("aggregation")
-                if refs or expression:
+                explicit_operator = formula.get("operator", "unknown")
+                if has_human_formula:
                     valid_refs = (
-                        isinstance(refs, list)
+                        references_consistent
+                        and isinstance(refs, list)
                         and bool(refs)
+                        and all(isinstance(ref, str) for ref in refs)
+                        and len(refs) == len(set(refs))
                         and all(
                             isinstance(ref, str)
                             and ref in obj.columns
@@ -340,54 +520,207 @@ class RuntimeView:
                             for ref in refs
                         )
                     )
-                    valid_aggregation = aggregation in {
-                        None,
-                        "additive",
+                    operator_is_supported = isinstance(
+                        explicit_operator, str
+                    ) and explicit_operator in {
+                        "sum",
                         "ratio_of_sums",
-                        "non_additive",
+                        "unknown",
                     }
-                    if aggregation == "ratio_of_sums":
+                    aggregation_is_supported = (
+                        aggregation
+                        in {
+                            None,
+                            "additive",
+                            "ratio_of_sums",
+                            "non_additive",
+                        }
+                        if aggregation is None or isinstance(aggregation, str)
+                        else False
+                    )
+                    effective_operator = (
+                        explicit_operator if isinstance(explicit_operator, str) else "invalid"
+                    )
+                    if effective_operator == "unknown":
+                        if aggregation == "additive":
+                            effective_operator = "sum"
+                        elif aggregation == "ratio_of_sums":
+                            effective_operator = "ratio_of_sums"
+                    operator_aggregation = {
+                        "sum": "additive",
+                        "ratio_of_sums": "ratio_of_sums",
+                    }.get(effective_operator)
+                    operator_consistent = (
+                        operator_is_supported
+                        and aggregation_is_supported
+                        and (
+                            operator_aggregation is None
+                            or aggregation is None
+                            or aggregation == operator_aggregation
+                        )
+                    )
+                    reference_count = len(refs) if isinstance(refs, list) else -1
+                    operator_arity_valid = (
+                        effective_operator == "unknown"
+                        or (effective_operator == "sum" and reference_count == 1)
+                        or (effective_operator == "ratio_of_sums" and reference_count == 2)
+                    )
+                    effective_aggregation = aggregation or operator_aggregation
+                    valid_aggregation = False
+                    match = None
+                    if (
+                        effective_operator == "ratio_of_sums"
+                        and operator_consistent
+                        and operator_arity_valid
+                    ):
                         match = re.fullmatch(
                             r"\s*SUM\s*\(\s*([A-Za-z_][\w$]*)\s*\)\s*/\s*SUM\s*\(\s*([A-Za-z_][\w$]*)\s*\)\s*",
                             expression or "",
                             re.I,
                         )
                         valid_aggregation = (
-                            valid_aggregation
+                            effective_aggregation == "ratio_of_sums"
                             and len(refs) == 2
                             and match is not None
-                            and {match.group(1), match.group(2)} == set(refs)
+                            and list(match.groups()) == refs
                         )
-                    elif aggregation == "additive" and expression:
-                        match = re.fullmatch(
-                            r"\s*SUM\s*\(\s*([A-Za-z_][\w$]*)\s*\)\s*", expression, re.I
+                    elif (
+                        effective_operator == "sum" and operator_consistent and operator_arity_valid
+                    ):
+                        match = (
+                            re.fullmatch(
+                                r"\s*SUM\s*\(\s*([A-Za-z_][\w$]*)\s*\)\s*", expression, re.I
+                            )
+                            if expression
+                            else None
                         )
                         valid_aggregation = (
-                            valid_aggregation
+                            effective_aggregation == "additive"
                             and len(refs) == 1
                             and match is not None
                             and match.group(1) == refs[0]
                         )
-                    elif expression and aggregation not in {
-                        "ratio_of_sums",
-                        "additive",
-                    }:
-                        valid_aggregation = False
-                    if valid_refs and valid_aggregation:
+                    if (
+                        valid_refs
+                        and operator_arity_valid
+                        and operator_consistent
+                        and valid_aggregation
+                    ):
                         merged["recalcular_de"] = list(refs)
-                        if expression:
-                            if aggregation == "ratio_of_sums" and match is not None:
-                                # Keep the executable ratio-of-sums contract
-                                # safe for an empty/zero denominator. SQL
-                                # NULLIF is standard on the supported dialects.
-                                merged["formula"] = (
-                                    f"SUM({match.group(1)}) / NULLIF(SUM({match.group(2)}), 0)"
-                                )
-                            else:
-                                merged["formula"] = expression
-                        if aggregation:
-                            merged["agregacao"] = aggregation
+                        if effective_operator == "ratio_of_sums" and match is not None:
+                            # Keep the executable ratio-of-sums contract safe
+                            # for an empty/zero denominator.
+                            merged["formula"] = (
+                                f"SUM({match.group(1)}) / NULLIF(SUM({match.group(2)}), 0)"
+                            )
+                        else:
+                            merged["formula"] = expression
+                        merged["agregacao"] = effective_aggregation
                         merged["formula_status"] = "schema_valid_unverified"
+                        coverage_rows = [
+                            item
+                            for item in fields.get("formula_coverage", [])
+                            if isinstance(item, dict) and item.get("column") in refs
+                        ]
+                        measured_rows = [
+                            item for item in coverage_rows if item.get("status") == "measured"
+                        ]
+                        approved_domains = _approved_discriminator_domains(fields)
+                        expected_discriminators = (
+                            set(approved_domains) if approved_domains is not None else set()
+                        )
+                        coverage_complete = bool(refs) and bool(expected_discriminators)
+                        for ref in refs:
+                            operand_rows = [
+                                item for item in coverage_rows if item.get("column") == ref
+                            ]
+                            for discriminator in expected_discriminators:
+                                if not isinstance(discriminator, str):
+                                    coverage_complete = False
+                                    continue
+                                matching_rows = [
+                                    item
+                                    for item in operand_rows
+                                    if item.get("discriminator") == discriminator
+                                ]
+                                evidence = matching_rows[0] if matching_rows else None
+                                if len(matching_rows) > 1 and any(
+                                    item != evidence for item in matching_rows[1:]
+                                ):
+                                    coverage_complete = False
+                                    continue
+                                slices = evidence.get("slices", []) if evidence else []
+                                expected_count = (
+                                    evidence.get("expected_slice_count") if evidence else None
+                                )
+                                approved_ids = (
+                                    approved_domains.get(discriminator)
+                                    if approved_domains is not None
+                                    else None
+                                )
+                                slice_ids = (
+                                    {
+                                        item["slice"]
+                                        for item in slices
+                                        if isinstance(item, dict)
+                                        and isinstance(item.get("slice"), str)
+                                    }
+                                    if isinstance(slices, list)
+                                    else set()
+                                )
+                                if (
+                                    evidence is None
+                                    or evidence.get("status") != "measured"
+                                    or approved_ids is None
+                                    or not _coverage_slices_complete(slices, expected_count)
+                                    or slice_ids != approved_ids
+                                ):
+                                    coverage_complete = False
+                        coverage_status = (
+                            "complete"
+                            if coverage_complete
+                            else "partial"
+                            if measured_rows
+                            else "unverified"
+                        )
+                        merged["formula_contract"] = {
+                            "operator": effective_operator,
+                            "operands": list(refs),
+                            "proposal_status": "proposed",
+                            "schema_status": "valid",
+                            "coverage_status": coverage_status,
+                            "numerical_evidence_status": "not_measured",
+                            "approval_status": "approved",
+                        }
+                    elif valid_refs and not expression:
+                        # An operand-only override is still a proposal; without
+                        # a supported operation/expression it is not executable
+                        # and does not count as approved.
+                        merged["formula_proposals"] = [
+                            *merged["formula_proposals"],
+                            {
+                                "operator": explicit_operator,
+                                "operands": list(refs),
+                                "proposal_status": "proposed",
+                                "schema_status": (
+                                    "valid"
+                                    if operator_arity_valid and operator_consistent
+                                    else "invalid"
+                                ),
+                                "coverage_status": "unverified",
+                                "numerical_evidence_status": "not_measured",
+                                "approval_status": "not_approved",
+                            },
+                        ]
+                        if not operator_arity_valid or not operator_consistent:
+                            conflicts.append(
+                                {
+                                    "override_id": key,
+                                    "column": name,
+                                    "field": "formula",
+                                    "reason": "formula_unverified_or_invalid",
+                                }
+                            )
                     else:
                         conflicts.append(
                             {
@@ -397,6 +730,27 @@ class RuntimeView:
                                 "reason": "formula_unverified_or_invalid",
                             }
                         )
+                        safe_refs = (
+                            [ref for ref in refs if isinstance(ref, str) and ref in obj.columns]
+                            if isinstance(refs, list)
+                            else []
+                        )
+                        merged["formula_proposals"] = [
+                            *merged["formula_proposals"],
+                            {
+                                "operator": (
+                                    effective_operator
+                                    if effective_operator in {"sum", "ratio_of_sums"}
+                                    else "unknown"
+                                ),
+                                "operands": safe_refs,
+                                "proposal_status": "proposed",
+                                "schema_status": "invalid",
+                                "coverage_status": "unverified",
+                                "numerical_evidence_status": "not_measured",
+                                "approval_status": "not_approved",
+                            },
+                        ]
                         # Do not serve an unsafe formula inherited from either layer.
                 if sm.get("recompute_candidates"):
                     merged["formula_candidates"] = sm["recompute_candidates"]
@@ -445,7 +799,67 @@ class RuntimeView:
             out["hierarquias"] = [item["path"] for item in hierarchy_details]
             out["hierarchy_details"] = hierarchy_details
             out["hierarchy_evidence"] = hierarchy_evidence
-            out["formula_coverage"] = fields.get("formula_coverage", [])
+            out["formula_coverage"] = _safe_formula_coverage(fields, set(obj.columns))
+            # Recompute consistency at read time too, so persisted artifacts
+            # written before this field existed receive the same review signal.
+            # Human role/time overrides remain authoritative in the served view.
+            temporal_conflicts = [
+                dict(item)
+                for item in fields.get("temporal_conflicts", [])
+                if isinstance(item, dict)
+            ]
+            role_by_column = {item["coluna"]: item.get("papel") for item in columns_out}
+            for column_name, meta in obj.columns.items():
+                role = role_by_column.get(column_name)
+                structural_temporal = any(
+                    token in meta.data_type.upper() for token in ("DATE", "TIME", "TIMESTAMP")
+                )
+                if role is not None and structural_temporal != (role == "date"):
+                    candidate = {
+                        "column": column_name,
+                        "kind": "structural_type_role_conflict",
+                        "structural_type": meta.data_type,
+                        "proposed_role": role,
+                        "review_required": "true",
+                    }
+                    if candidate not in temporal_conflicts:
+                        temporal_conflicts.append(candidate)
+            effective_time_column = fields.get("time_column")
+            if effective_time_column in obj.columns and not any(
+                token in obj.columns[effective_time_column].data_type.upper()
+                for token in ("DATE", "TIME", "TIMESTAMP")
+            ):
+                candidate = {
+                    "column": effective_time_column,
+                    "kind": "time_column_type_conflict",
+                    "structural_type": obj.columns[effective_time_column].data_type,
+                    "proposed_role": str(role_by_column.get(effective_time_column, "unknown")),
+                    "review_required": "true",
+                }
+                if candidate not in temporal_conflicts:
+                    temporal_conflicts.append(candidate)
+            if effective_time_column in obj.columns and role_by_column.get(
+                effective_time_column
+            ) not in (
+                None,
+                "date",
+            ):
+                candidate = {
+                    "column": effective_time_column,
+                    "kind": "time_column_role_conflict",
+                    "structural_type": obj.columns[effective_time_column].data_type,
+                    "proposed_role": str(role_by_column[effective_time_column]),
+                    "review_required": "true",
+                }
+                if candidate not in temporal_conflicts:
+                    temporal_conflicts.append(candidate)
+            for conflict in temporal_conflicts:
+                conflict_column_key = conflict.get("column")
+                if conflict_column_key in override.get("columns", {}) or (
+                    conflict_column_key == effective_time_column and "time_column" in override
+                ):
+                    conflict["human_override_applied"] = "true"
+            out["temporal_conflicts"] = temporal_conflicts
             out["discriminator_grain_evidence"] = fields.get("discriminator_grain_evidence", [])
             out["discriminator_evidence"] = [
                 {

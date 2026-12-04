@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -52,6 +52,10 @@ class FamilyColumnOutput(_StrictModel):
     recompute_from: list[str]
     evidence: str
     recompute_candidates: list[list[str]] = []
+    # An explicit operation is meaningful only when the model states it. In
+    # particular, operand count alone never implies a ratio-of-sums formula.
+    formula_operator: Literal["sum", "ratio_of_sums"] | None = None
+    formula_operands: list[str] = []
 
 
 class FamiliesOutput(_StrictModel):
@@ -109,6 +113,80 @@ _STAGE_MODELS: dict[str, type[BaseModel]] = {
     "grain_correction": GrainCorrectionOutput,
     "relations": RelationsOutput,
 }
+
+
+def _slice_identities_cover_approved_values(slices: Any, approved_values: list[str]) -> bool:
+    """Require one distinct result identity for each approved slice."""
+    if not isinstance(slices, list) or not approved_values:
+        return False
+    if len(slices) != len(approved_values):
+        return False
+    identities: list[str] = []
+    for row in slices:
+        if not isinstance(row, dict) or not isinstance(row.get("slice"), str):
+            return False
+        identities.append(row["slice"])
+    return len(identities) == len(set(identities)) and set(identities) == set(approved_values)
+
+
+def _slice_rows_cover_approved_values(slices: Any, approved_values: list[str]) -> bool:
+    """Require every distinct approved slice to have non-null measured rows."""
+    if not _slice_identities_cover_approved_values(slices, approved_values):
+        return False
+    assert isinstance(slices, list)
+    for row in slices:
+        if not isinstance(row, dict):
+            return False
+        rows = row.get("rows")
+        non_null = row.get("non_null")
+        if type(rows) is not int or type(non_null) is not int or rows <= 0 or rows != non_null:
+            return False
+    return True
+
+
+def _safe_coverage_slices(
+    measured: Any, approved_values: list[str]
+) -> tuple[list[dict[str, Any]], bool]:
+    """Persist allowlisted aggregates and report whether adapter rows were valid.
+
+    Invalid identities and unexpected payload fields are discarded, but also
+    make the evidence unverified so filtering cannot turn a malformed result
+    into a complete measurement.
+    """
+    if not isinstance(measured, list):
+        return [], False
+    approved = set(approved_values)
+    safe_rows = []
+    valid = True
+    seen: set[str] = set()
+    for row in measured:
+        if not isinstance(row, dict):
+            valid = False
+            continue
+        identity = row.get("slice")
+        if (
+            not isinstance(identity, str)
+            or identity not in approved
+            or identity in seen
+            or set(row) != {"slice", "rows", "non_null"}
+        ):
+            valid = False
+            continue
+        seen.add(identity)
+        rows = row.get("rows")
+        non_null = row.get("non_null")
+        if type(rows) is not int or rows < 0 or type(non_null) is not int or non_null < 0:
+            valid = False
+            continue
+        safe_row: dict[str, Any] = {"slice": identity}
+        safe_row["rows"] = rows
+        safe_row["non_null"] = non_null
+        safe_rows.append(safe_row)
+    if seen != approved:
+        valid = False
+    return safe_rows, valid
+
+
 LLM_TIMEOUT_SECONDS = 30
 LLM_MAX_ATTEMPTS = 2
 PROMPT_VERSION = "sce-semantic-v1"
@@ -280,6 +358,7 @@ class EntitySemantic:
     hierarchy_evidence: list[dict[str, Any]]
     formula_coverage: list[dict[str, Any]]
     discriminator_grain_evidence: list[dict[str, Any]]
+    temporal_conflicts: list[dict[str, str]] = dataclass_field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -298,6 +377,7 @@ class EntitySemantic:
             "hierarchy_evidence": self.hierarchy_evidence,
             "formula_coverage": self.formula_coverage,
             "discriminator_grain_evidence": self.discriminator_grain_evidence,
+            "temporal_conflicts": self.temporal_conflicts,
         }
 
 
@@ -526,6 +606,8 @@ def enrich_object(
                 "recompute_from",
                 "evidence",
                 "recompute_candidates",
+                "formula_operator",
+                "formula_operands",
             },
             "families.columns[]",
         )
@@ -631,10 +713,46 @@ def enrich_object(
                     invalid_count=len(unknown_candidates),
                 )
             formula_candidates.append(candidate_refs)
+        formula_operator = item.get("formula_operator")
+        formula_operands = item.get("formula_operands", [])
+        if formula_operator not in {None, "sum", "ratio_of_sums"}:
+            raise SemanticValidationError(
+                "families", "invalid_formula_operator", references=(name,), invalid_count=1
+            )
+        try:
+            formula_operands = _strings(
+                formula_operands, f"column {name}.formula_operands", allow_empty=True
+            )
+        except ValueError:
+            raise SemanticValidationError(
+                "families", "invalid_formula_reference", references=(name,), invalid_count=1
+            ) from None
+        if len(formula_operands) != len(set(formula_operands)) or any(
+            operand not in structural_columns or operand == name for operand in formula_operands
+        ):
+            raise SemanticValidationError(
+                "families", "invalid_formula_reference", references=(name,), invalid_count=1
+            )
+        # Backwards-compatible primary operand fallback must happen before
+        # arity validation. An explicit operator may describe the primary
+        # recompute_from list when formula_operands was omitted, but it does
+        # not apply to the separately supplied recompute_candidates.
+        if formula_operator is not None and not formula_operands and refs:
+            formula_operands = list(refs)
+        if formula_operator == "ratio_of_sums" and len(formula_operands) != 2:
+            raise SemanticValidationError(
+                "families", "invalid_formula_operator", references=(name,), invalid_count=1
+            )
+        if formula_operator == "sum" and len(formula_operands) != 1:
+            raise SemanticValidationError(
+                "families", "invalid_formula_operator", references=(name,), invalid_count=1
+            )
         columns[name] = {
             **item,
             "recompute_from": refs,
             "recompute_candidates": formula_candidates,
+            "formula_operator": formula_operator,
+            "formula_operands": formula_operands,
         }
     if set(columns) != set(structural_columns):
         missing = sorted(set(structural_columns) - set(columns))
@@ -647,6 +765,27 @@ def enrich_object(
             classified_columns=len(columns),
             invalid_count=len(missing),
         )
+    for name, column in columns.items():
+        operands = column["formula_operands"]
+        numeric_kinds = (
+            "INT",
+            "DECIMAL",
+            "NUMERIC",
+            "NUMBER",
+            "FLOAT",
+            "DOUBLE",
+            "REAL",
+        )
+        if operands and any(
+            columns[operand]["role"] != "additive_measure"
+            or not any(
+                kind in structural_columns[operand].data_type.upper() for kind in numeric_kinds
+            )
+            for operand in operands
+        ):
+            raise SemanticValidationError(
+                "families", "invalid_formula_reference", references=(name,), invalid_count=1
+            )
 
     # Coverage is measured only for explicitly proposed formula operands and
     # only against declared, approved slices. It is evidence, never a semantic
@@ -684,6 +823,7 @@ def enrich_object(
             for col in columns.values()
             for operand in (
                 col["recompute_from"]
+                + col["formula_operands"]
                 + [ref for candidate in col["recompute_candidates"] for ref in candidate]
             )
         }
@@ -711,15 +851,20 @@ def enrich_object(
                                 "discriminator": profile["column"],
                                 "status": "unverified",
                                 "slices": [],
+                                "expected_slice_count": len(profile["approved_values"]),
                             }
                         )
                     else:
+                        safe_slices, coverage_valid = _safe_coverage_slices(
+                            measured, profile["approved_values"]
+                        )
                         formula_coverage.append(
                             {
                                 "column": operand,
                                 "discriminator": profile["column"],
-                                "status": "measured",
-                                "slices": measured,
+                                "status": "measured" if coverage_valid else "unverified",
+                                "slices": safe_slices,
+                                "expected_slice_count": len(profile["approved_values"]),
                             }
                         )
         else:
@@ -729,6 +874,7 @@ def enrich_object(
                     "discriminator": profile["column"],
                     "status": "unverified",
                     "slices": [],
+                    "expected_slice_count": len(profile["approved_values"]),
                 }
                 for profile in profiles
                 for operand in requested_operands
@@ -762,15 +908,19 @@ def enrich_object(
                             operand_rows.append(False)
                         else:
                             slices = evidence.get("slices", [])
-                            if any(row["rows"] == 0 for row in slices):
-                                candidate_evidence_complete = False
-                            operand_rows.append(
-                                len(slices) == len(profile["approved_values"])
-                                and all(
-                                    row["rows"] > 0 and row["rows"] == row["non_null"]
-                                    for row in slices
-                                )
+                            identity_complete = _slice_identities_cover_approved_values(
+                                slices, profile["approved_values"]
                             )
+                            slice_complete = _slice_rows_cover_approved_values(
+                                slices, profile["approved_values"]
+                            )
+                            if not identity_complete:
+                                candidate_evidence_complete = False
+                            elif any(
+                                isinstance(row, dict) and row.get("rows") == 0 for row in slices
+                            ):
+                                candidate_evidence_complete = False
+                            operand_rows.append(slice_complete)
                 complete = bool(profiles) and bool(operand_rows) and all(operand_rows)
                 candidate_states.append(
                     {
@@ -801,6 +951,99 @@ def enrich_object(
                 "candidates": candidate_states,
                 "selected": col["recompute_from"],
             }
+
+    # Persist explicit, bounded formula proposals separately from the reviewed
+    # override contract. Missing operators remain unknown for legacy and new
+    # operand-only proposals; no ratio is inferred from two operands.
+    coverage_by_column: dict[str, list[dict[str, Any]]] = {}
+    for item in formula_coverage:
+        coverage_by_column.setdefault(item["column"], []).append(item)
+    for column_name, column in columns.items():
+        explicit_operator = column.get("formula_operator")
+        # Bind the explicit operator to only the declared/selected primary
+        # operands. Candidate alternatives are independent proposals and keep
+        # an unknown operator unless the model explicitly describes them.
+        operand_sets: list[tuple[list[str], bool]] = []
+        primary = column.get("formula_operands") or column.get("recompute_from")
+        if primary:
+            operand_sets.append((primary, True))
+        operand_sets.extend(
+            (candidate, False) for candidate in column.get("recompute_candidates", [])
+        )
+        proposals = []
+        for operands, is_primary in operand_sets:
+            operator = (
+                explicit_operator if explicit_operator is not None and is_primary else "unknown"
+            )
+            operand_contract_valid = (
+                bool(operands)
+                and len(operands) == len(set(operands))
+                and all(
+                    operand in columns
+                    and operand != column_name
+                    and columns[operand]["role"] == "additive_measure"
+                    and any(
+                        kind in structural_columns[operand].data_type.upper()
+                        for kind in (
+                            "INT",
+                            "DECIMAL",
+                            "NUMERIC",
+                            "NUMBER",
+                            "FLOAT",
+                            "DOUBLE",
+                            "REAL",
+                        )
+                    )
+                    for operand in operands
+                )
+            )
+            operator_valid = operand_contract_valid and (
+                operator == "unknown"
+                or (operator == "sum" and len(operands) == 1)
+                or (operator == "ratio_of_sums" and len(operands) == 2)
+            )
+            coverage_rows = [coverage_by_column.get(operand, []) for operand in operands]
+            has_measurement = any(
+                row.get("status") == "measured" for rows in coverage_rows for row in rows
+            )
+            full_coverage = bool(profiles) and bool(operands)
+            for operand in operands:
+                coverage_for_operand = coverage_by_column.get(operand, [])
+                for profile in profiles:
+                    profile_coverage_row = next(
+                        (
+                            row
+                            for row in coverage_for_operand
+                            if row.get("discriminator") == profile["column"]
+                        ),
+                        None,
+                    )
+                    slices = (
+                        profile_coverage_row.get("slices", [])
+                        if profile_coverage_row is not None
+                        else []
+                    )
+                    if (
+                        profile_coverage_row is None
+                        or profile_coverage_row.get("status") != "measured"
+                        or not _slice_rows_cover_approved_values(slices, profile["approved_values"])
+                    ):
+                        full_coverage = False
+            coverage_status = (
+                "complete" if full_coverage else "partial" if has_measurement else "unverified"
+            )
+            proposals.append(
+                {
+                    "operator": operator if operator_valid else "unknown",
+                    "operands": list(operands),
+                    "proposal_status": "proposed",
+                    "schema_status": "valid" if operator_valid else "invalid",
+                    "coverage_status": coverage_status,
+                    "numerical_evidence_status": "not_measured",
+                    "approval_status": "not_approved",
+                }
+            )
+        column["formula_proposals"] = proposals
 
     synthesis_context = {**base, "taxonomy": taxonomy, "columns": columns}
     synthesis = _mapping(
@@ -840,6 +1083,45 @@ def enrich_object(
         not isinstance(time_column, str) or time_column not in structural_columns
     ):
         raise SemanticValidationError("synthesis", "invalid_temporal_reference", invalid_count=1)
+    temporal_conflicts: list[dict[str, str]] = []
+
+    def is_temporal_type(data_type: str) -> bool:
+        normalized = data_type.upper()
+        return any(token in normalized for token in ("DATE", "TIME", "TIMESTAMP"))
+
+    for column_name, meta in structural.columns.items():
+        role = columns[column_name]["role"]
+        structural_temporal = is_temporal_type(meta.data_type)
+        if structural_temporal != (role == "date"):
+            temporal_conflicts.append(
+                {
+                    "column": column_name,
+                    "kind": "structural_type_role_conflict",
+                    "structural_type": meta.data_type,
+                    "proposed_role": role,
+                    "review_required": "true",
+                }
+            )
+    if time_column is not None and columns[time_column]["role"] != "date":
+        temporal_conflicts.append(
+            {
+                "column": time_column,
+                "kind": "time_column_role_conflict",
+                "structural_type": structural.columns[time_column].data_type,
+                "proposed_role": columns[time_column]["role"],
+                "review_required": "true",
+            }
+        )
+    if time_column is not None and not is_temporal_type(structural.columns[time_column].data_type):
+        temporal_conflicts.append(
+            {
+                "column": time_column,
+                "kind": "time_column_type_conflict",
+                "structural_type": structural.columns[time_column].data_type,
+                "proposed_role": columns[time_column]["role"],
+                "review_required": "true",
+            }
+        )
     try:
         limitations = _strings(synthesis["limitations"], "synthesis.limitations")
     except ValueError:
@@ -1029,7 +1311,14 @@ def enrich_object(
     grouped: dict[str, list[str]] = {}
     for name, col in columns.items():
         grouped.setdefault(col["family"], []).append(name)
-    columns_list = [columns[name] for name in structural_columns]
+    columns_list = [
+        {
+            key: value
+            for key, value in columns[name].items()
+            if key not in {"formula_operator", "formula_operands"}
+        }
+        for name in structural_columns
+    ]
     hierarchy = infer_hierarchies(
         source,
         structural,
@@ -1115,6 +1404,7 @@ def enrich_object(
         hierarchy_evidence=hierarchy["evidence"],
         formula_coverage=formula_coverage,
         discriminator_grain_evidence=discriminator_grain_evidence,
+        temporal_conflicts=temporal_conflicts,
     )
 
 

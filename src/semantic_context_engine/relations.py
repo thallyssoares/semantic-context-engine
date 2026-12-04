@@ -111,6 +111,18 @@ def _measure_guidance(
         else:
             selected = column.get("recompute_from", [])
             formula_state = column.get("formula_choice_status", "unverified")
+            operator = column.get("formula_operator", "unknown")
+            proposals = column.get("formula_proposals", [])
+            if operator == "unknown" and isinstance(proposals, list):
+                matching = [
+                    proposal
+                    for proposal in proposals
+                    if isinstance(proposal, dict)
+                    and proposal.get("operands") == selected
+                    and proposal.get("approval_status") in {"approved", "human_approved"}
+                ]
+                if len(matching) == 1:
+                    operator = matching[0].get("operator", "unknown")
             if (
                 formula_state in {"unique_full_coverage", "human_approved"}
                 and isinstance(selected, list)
@@ -121,6 +133,7 @@ def _measure_guidance(
                         "status": "review_required",
                         "treatment": "recompute_from_selected_additive_operands_after_formula_review",
                         "operands": list(selected),
+                        "operator": operator if operator in {"sum", "ratio_of_sums"} else "unknown",
                         "reason": "coverage supports operand availability, not business formula correctness",
                     }
                 )
@@ -152,10 +165,18 @@ def _effective_measure_entity(entity: dict, object_override: dict) -> dict:
         if "role" in override:
             column["role"] = override["role"]
         formula = override.get("formula", {})
+        formula = formula if isinstance(formula, dict) else {}
         recompute_from = formula.get("recompute_from", override.get("recompute_from"))
         if isinstance(recompute_from, list):
             column["recompute_from"] = list(recompute_from)
             column["formula_choice_status"] = "human_approved"
+        aggregation = formula.get("aggregation")
+        if aggregation == "ratio_of_sums":
+            column["formula_operator"] = "ratio_of_sums"
+        elif aggregation == "additive" and formula.get("expression"):
+            column["formula_operator"] = "sum"
+        if isinstance(formula.get("operator"), str):
+            column["formula_operator"] = formula["operator"]
     effective["columns"] = columns
     return effective
 
@@ -181,6 +202,8 @@ def measure_guidance_signature(
                     "role": item.get("role"),
                     "recompute_from": item.get("recompute_from", []),
                     "formula_choice_status": item.get("formula_choice_status", "unverified"),
+                    "formula_operator": item.get("formula_operator", "unknown"),
+                    "formula_proposals": item.get("formula_proposals", []),
                 }
                 for item in effective.get("columns", [])
                 if isinstance(item, dict)

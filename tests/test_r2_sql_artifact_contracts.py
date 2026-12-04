@@ -2,6 +2,7 @@ import pytest
 
 from semantic_context_engine.artifacts import validate_structural_artifact
 from semantic_context_engine.diff import diff_structural
+from semantic_context_engine.domain_contracts import FormulaContract
 from semantic_context_engine.errors import (
     SnapshotValidationError,
     UnsupportedSnapshotVersionError,
@@ -318,6 +319,42 @@ def test_pydantic_boundary_contracts_validate_config_capabilities_reports_and_ov
     with pytest.raises(ValueError, match="unsupported fields"):
         registry.save_overrides({"schema_version": 1, "relationships": [], "mystery": "x"})
     assert not registry.storage.exists(registry.overrides_path)
+
+
+def test_formula_contract_preserves_legacy_unknown_and_requires_explicit_operator_arity():
+    legacy = FormulaContract.model_validate({"recompute_from": ["den", "num"]})
+    assert legacy.operator == "unknown"
+    assert legacy.operands == []
+    with pytest.raises(ValueError):
+        FormulaContract.model_validate({"operator": "ratio_of_sums", "operands": ["x", "y", "z"]})
+    explicit = FormulaContract.model_validate(
+        {
+            "operator": "ratio_of_sums",
+            "operands": ["den", "num"],
+            "proposal_status": "proposed",
+            "schema_status": "valid",
+            "coverage_status": "unverified",
+            "numerical_evidence_status": "not_measured",
+            "approval_status": "not_approved",
+        }
+    )
+    assert explicit.operands == ["den", "num"]
+    with pytest.raises(ValueError, match="conflicts with aggregation"):
+        FormulaContract.model_validate(
+            {
+                "operator": "sum",
+                "aggregation": "ratio_of_sums",
+                "operands": ["num"],
+            }
+        )
+    with pytest.raises(ValueError, match="conflicts with aggregation"):
+        FormulaContract.model_validate(
+            {
+                "operator": "ratio_of_sums",
+                "aggregation": "additive",
+                "operands": ["num", "den"],
+            }
+        )
 
 
 def test_pydantic_semantic_artifact_rejects_unknown_entity_field():

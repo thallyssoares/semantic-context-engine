@@ -11,6 +11,7 @@ from semantic_context_engine.config import SemanticConfig
 from semantic_context_engine.engine import SemanticEngine
 from semantic_context_engine.registry import Registry
 from semantic_context_engine.storage import MemoryStorage
+from semantic_context_engine.runtime import RuntimeView
 
 
 def test_v305_slice_coverage_only_selects_unique_complete_candidate_conservatively():
@@ -98,6 +99,15 @@ def test_v305_slice_coverage_only_selects_unique_complete_candidate_conservative
         selected_ticket = next(item for item in selected.columns if item["name"] == "ticket")
         assert selected_ticket["recompute_from"] == ["revenue", "orders"]
         assert selected_ticket["formula_choice_status"] == "unique_full_coverage"
+        proposal_coverage = selected_ticket["formula_proposals"]
+        assert any(
+            item["operands"] == ["revenue", "orders"] and item["coverage_status"] == "complete"
+            for item in proposal_coverage
+        )
+        assert any(
+            item["operands"] == ["revenue_alt", "orders"] and item["coverage_status"] == "partial"
+            for item in proposal_coverage
+        )
 
         ambiguous = enrich_object(
             source,
@@ -120,6 +130,255 @@ def test_v305_slice_coverage_only_selects_unique_complete_candidate_conservative
         unverified_ticket = next(item for item in unverified.columns if item["name"] == "ticket")
         assert unverified_ticket["recompute_from"] == []
         assert unverified_ticket["formula_choice_status"] == "unverified"
+    finally:
+        connection.close()
+
+
+def test_v3_runtime_does_not_upgrade_mismatched_adapter_slice_domains(tmp_path):
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.execute(
+            "CREATE TABLE metrics(channel VARCHAR, region VARCHAR, num DOUBLE, den DOUBLE, rate DOUBLE, id INTEGER)"
+        )
+        connection.execute(
+            "INSERT INTO metrics VALUES ('web','north',10,2,5,1),('store','south',20,4,5,2)"
+        )
+        spec = {
+            "key": "metrics",
+            "fqn": "main.metrics",
+            "discriminator_profiles": [
+                {"column": "channel", "approved_values": ["web", "store"]},
+                {"column": "region", "approved_values": ["north", "south"]},
+            ],
+        }
+        source = DuckDBSource(connection, [spec])
+        real_coverage = source.column_coverage_by_slice
+
+        def faulty_adapter(structural, column, discriminator, values):
+            if column == "den" and discriminator == "channel":
+                return real_coverage(structural, column, discriminator, values) + [
+                    {
+                        "slice": "unapproved-domain-marker",
+                        "rows": 1,
+                        "non_null": 1,
+                        "private_payload": "synthetic-private-marker",
+                    }
+                ]
+            return real_coverage(structural, column, discriminator, values)
+
+        source.column_coverage_by_slice = faulty_adapter
+        llm = DeterministicFakeLLM(
+            {
+                "families": {
+                    "columns": [
+                        {
+                            "name": name,
+                            "family": "metrics",
+                            "role": role,
+                            "description": "",
+                            "recompute_from": ["num", "den"] if name == "rate" else [],
+                            "formula_operator": "ratio_of_sums" if name == "rate" else None,
+                            "formula_operands": ["num", "den"] if name == "rate" else [],
+                            "evidence": "synthetic fixture",
+                        }
+                        for name, role in (
+                            ("channel", "dimension"),
+                            ("region", "dimension"),
+                            ("num", "additive_measure"),
+                            ("den", "additive_measure"),
+                            ("rate", "non_additive_measure"),
+                            ("id", "id"),
+                        )
+                    ]
+                },
+                "synthesis": {"grain": ["channel"], "time_column": None, "limitations": []},
+            }
+        )
+        config = SemanticConfig(
+            {
+                "namespace": "coverage_domain_e2e",
+                "source": {"type": "duckdb"},
+                "objects": [{"key": "metrics", "fqn": "main.metrics"}],
+                "storage": {"uri": str(tmp_path)},
+                "enrichment": {
+                    "query_budget_per_object": 0,
+                    "formula_query_budget_per_object": 4,
+                },
+            }
+        )
+        registry = Registry(MemoryStorage(), config.namespace)
+        engine = SemanticEngine(config, registry=registry, source=source, llm=llm)
+        report = engine.sync(publish=True, enrich=True, relations=False)
+        assert report["status"] == "published", report
+
+        semantic = registry.load_semantic()
+        entity = semantic["entities"]["metrics"]
+        den_coverage = next(row for row in entity["formula_coverage"] if row["column"] == "den")
+        assert den_coverage["status"] == "unverified"
+        assert {row["slice"] for row in den_coverage["slices"]} == {"web", "store"}
+        assert "synthetic-private-marker" not in repr(semantic)
+        assert "unapproved-domain-marker" not in repr(semantic)
+        rate = next(row for row in entity["columns"] if row["name"] == "rate")
+        assert rate["formula_proposals"][0]["coverage_status"] == "partial"
+        published_view = RuntimeView(registry.storage, config.namespace).as_tool()(["metrics"])[
+            "data"
+        ]["objetos"][0]
+        assert "synthetic-private-marker" not in repr(published_view)
+        assert "unapproved-domain-marker" not in repr(published_view)
+        published_den = next(
+            row for row in published_view["formula_coverage"] if row["column"] == "den"
+        )
+        assert published_den["status"] == "unverified"
+        assert {row["slice"] for row in published_den["slices"]} == {"web", "store"}
+
+        registry.save_overrides(
+            {
+                "schema_version": 1,
+                "entities": {
+                    "metrics": {
+                        "columns": {
+                            "rate": {
+                                "role": "non_additive_measure",
+                                "formula": {
+                                    "expression": "SUM(num) / SUM(den)",
+                                    "operator": "ratio_of_sums",
+                                    "operands": ["num", "den"],
+                                    "aggregation": "ratio_of_sums",
+                                },
+                            }
+                        }
+                    }
+                },
+                "relationships": [],
+            }
+        )
+        detail = RuntimeView(registry.storage, config.namespace).as_tool()(
+            ["metrics"], columns=["rate"]
+        )["data"]["objetos"][0]["colunas"][0]
+        assert detail["formula_contract"]["coverage_status"] == "partial"
+    finally:
+        connection.close()
+
+
+def test_v3_two_discriminator_domains_publish_complete_formula_coverage(tmp_path):
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.execute(
+            "CREATE TABLE metrics(channel VARCHAR, region VARCHAR, num DOUBLE, den DOUBLE, rate DOUBLE)"
+        )
+        connection.execute(
+            "INSERT INTO metrics VALUES "
+            "('web','north',10,2,5),('web','south',12,3,4),"
+            "('store','north',14,2,7),('store','south',18,3,6)"
+        )
+        source = DuckDBSource(
+            connection,
+            [
+                {
+                    "key": "metrics",
+                    "fqn": "main.metrics",
+                    "discriminator_profiles": [
+                        {"column": "channel", "approved_values": ["web", "store"]},
+                        {"column": "region", "approved_values": ["north", "south"]},
+                    ],
+                }
+            ],
+        )
+        llm = DeterministicFakeLLM(
+            {
+                "families": {
+                    "columns": [
+                        {
+                            "name": name,
+                            "family": "metrics",
+                            "role": role,
+                            "description": "",
+                            "recompute_from": ["num", "den"] if name == "rate" else [],
+                            "formula_operator": "ratio_of_sums" if name == "rate" else None,
+                            "formula_operands": ["num", "den"] if name == "rate" else [],
+                            "evidence": "synthetic fixture",
+                        }
+                        for name, role in (
+                            ("channel", "dimension"),
+                            ("region", "dimension"),
+                            ("num", "additive_measure"),
+                            ("den", "additive_measure"),
+                            ("rate", "non_additive_measure"),
+                        )
+                    ]
+                },
+                "synthesis": {
+                    "grain": ["channel", "region"],
+                    "time_column": None,
+                    "limitations": [],
+                },
+            }
+        )
+        config = SemanticConfig(
+            {
+                "namespace": "coverage_two_domains_e2e",
+                "source": {"type": "duckdb"},
+                "objects": [{"key": "metrics", "fqn": "main.metrics"}],
+                "storage": {"uri": str(tmp_path)},
+                "enrichment": {
+                    "query_budget_per_object": 0,
+                    "formula_query_budget_per_object": 4,
+                },
+            }
+        )
+        registry = Registry(MemoryStorage(), config.namespace)
+        report = SemanticEngine(config, registry=registry, source=source, llm=llm).sync(
+            publish=True, enrich=True, relations=False
+        )
+        assert report["status"] == "published", report
+        registry.save_overrides(
+            {
+                "schema_version": 1,
+                "entities": {
+                    "metrics": {
+                        "columns": {
+                            "rate": {
+                                "role": "non_additive_measure",
+                                "formula": {
+                                    "expression": "SUM(num) / SUM(den)",
+                                    "operator": "ratio_of_sums",
+                                    "operands": ["num", "den"],
+                                    "aggregation": "ratio_of_sums",
+                                },
+                            }
+                        }
+                    }
+                },
+                "relationships": [],
+            }
+        )
+        detail = RuntimeView(registry.storage, config.namespace).as_tool()(
+            ["metrics"], columns=["rate"]
+        )["data"]["objetos"][0]["colunas"][0]
+        assert detail["formula_contract"]["coverage_status"] == "complete"
+        published = RuntimeView(registry.storage, config.namespace).as_tool()(["metrics"])["data"][
+            "objetos"
+        ][0]
+        assert {row["discriminator"] for row in published["formula_coverage"]} == {
+            "channel",
+            "region",
+        }
+
+        # A domain present in policy evidence is still required even when an
+        # entire discriminator's measurements are absent from the catalog.
+        semantic = registry.load_semantic()
+        entity = semantic["entities"]["metrics"]
+        entity["formula_coverage"] = [
+            row for row in entity["formula_coverage"] if row["discriminator"] != "region"
+        ]
+        active = registry.load_active()
+        registry.storage.write_json(
+            f"{config.namespace}/snapshots/{active.version}/semantic.json", semantic
+        )
+        missing_domain = RuntimeView(registry.storage, config.namespace).as_tool()(
+            ["metrics"], columns=["rate"]
+        )["data"]["objetos"][0]["colunas"][0]
+        assert missing_domain["formula_contract"]["coverage_status"] == "partial"
     finally:
         connection.close()
 

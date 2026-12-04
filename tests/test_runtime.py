@@ -740,7 +740,7 @@ def test_runtime_emits_only_supported_ratio_of_sums_formula():
                         "family": "rates",
                         "role": "non_additive_measure",
                         "description": "",
-                        "recompute_from": [],
+                        "recompute_from": ["NUM", "DEN"],
                         "evidence": "fixture",
                     },
                     {
@@ -775,6 +775,35 @@ def test_runtime_emits_only_supported_ratio_of_sums_formula():
     registry = Registry(MemoryStorage(), cfg.namespace)
     engine = SemanticEngine(cfg, registry=registry, source=source, llm=llm)
     assert engine.sync(publish=True, enrich=True)["status"] == "published"
+
+    # A model-only operand list is a proposal, never an approved formula or
+    # executable runtime instruction.
+    model_only = engine.load_view().as_tool()(["metrics"], columns=["RATE"])["data"]
+    model_only_rate = model_only["objetos"][0]["colunas"][0]
+    assert "formula" not in model_only_rate
+    assert "recalcular_de" not in model_only_rate
+    assert "formula_contract" not in model_only_rate
+    assert model_only_rate["formula_proposals"][0]["operator"] == "unknown"
+    assert model_only_rate["formula_proposals"][0]["approval_status"] == "not_approved"
+
+    # Old persisted artifacts may contain only recompute_from; preserve the
+    # legacy operator as unknown and expose it as an unapproved proposal.
+    legacy_semantic = registry.load_semantic()
+    legacy_rate = next(
+        item for item in legacy_semantic["entities"]["metrics"]["columns"] if item["name"] == "RATE"
+    )
+    legacy_rate.pop("formula_proposals", None)
+    active = registry.load_active()
+    registry.storage.write_json(
+        f"{cfg.namespace}/snapshots/{active.version}/semantic.json", legacy_semantic
+    )
+    legacy_rate_view = engine.load_view().as_tool()(["metrics"], columns=["RATE"])["data"][
+        "objetos"
+    ][0]["colunas"][0]
+    assert "formula" not in legacy_rate_view and "recalcular_de" not in legacy_rate_view
+    assert legacy_rate_view["formula_proposals"][0]["operator"] == "unknown"
+    assert legacy_rate_view["formula_proposals"][0]["approval_status"] == "not_approved"
+
     registry.save_overrides(
         {
             "schema_version": 1,
@@ -799,6 +828,68 @@ def test_runtime_emits_only_supported_ratio_of_sums_formula():
     formula = detail["objetos"][0]["taxas_nunca_somar"][0]
     assert formula["formula"] == "SUM(NUM) / NULLIF(SUM(DEN), 0)"
     assert formula["formula_status"] == "schema_valid_unverified"
+    rate_detail = detail["objetos"][0]["colunas"][0]
+    assert rate_detail["formula_contract"] == {
+        "operator": "ratio_of_sums",
+        "operands": ["NUM", "DEN"],
+        "proposal_status": "proposed",
+        "schema_status": "valid",
+        "coverage_status": "unverified",
+        "numerical_evidence_status": "not_measured",
+        "approval_status": "approved",
+    }
+    # Runtime validates and returns a human-approved expression; it does not
+    # execute that expression against the source. The direct DuckDB checks
+    # below independently test the generated SQL's zero-denominator behavior.
+    assert rate_detail["formula_contract"]["schema_status"] == "valid"
+    assert rate_detail["formula_contract"]["approval_status"] == "approved"
+    assert rate_detail["formula_contract"]["coverage_status"] == "unverified"
+
+    def set_formula_coverage(denominator_complete):
+        semantic = registry.load_semantic()
+        semantic["entities"]["metrics"]["formula_coverage"] = [
+            {
+                "column": "NUM",
+                "discriminator": "channel",
+                "status": "measured",
+                "expected_slice_count": 2,
+                "slices": [
+                    {"slice": "web", "rows": 2, "non_null": 2},
+                    {"slice": "store", "rows": 1, "non_null": 1},
+                ],
+            },
+            {
+                "column": "DEN",
+                "discriminator": "channel",
+                "status": "measured",
+                "expected_slice_count": 2,
+                "slices": [
+                    {"slice": "web", "rows": 2, "non_null": 2},
+                    {
+                        "slice": "store",
+                        "rows": 1,
+                        "non_null": 1 if denominator_complete else 0,
+                    },
+                ],
+            },
+        ]
+        semantic["entities"]["metrics"]["discriminator_grain_evidence"] = [
+            {
+                "discriminator": "channel",
+                "approved_values": ["web", "store"],
+                "status": "verified",
+                "slices": [],
+            }
+        ]
+        current = registry.load_active()
+        registry.storage.write_json(
+            f"{cfg.namespace}/snapshots/{current.version}/semantic.json", semantic
+        )
+        view = engine.load_view().as_tool()(["metrics"], columns=["RATE"])["data"]
+        return view["objetos"][0]["colunas"][0]["formula_contract"]["coverage_status"]
+
+    assert set_formula_coverage(denominator_complete=False) == "partial"
+    assert set_formula_coverage(denominator_complete=True) == "complete"
     import duckdb
 
     connection = duckdb.connect(":memory:")
@@ -845,4 +936,33 @@ def test_runtime_emits_only_supported_ratio_of_sums_formula():
     assert any(
         conflict["field"] == "formula" and conflict["reason"] == "formula_unverified_or_invalid"
         for conflict in unsafe_detail["override_conflicts"]
+    )
+
+    # Ordered operands must agree with the supported expression's numerator
+    # and denominator order; a set-equivalent permutation is still invalid.
+    registry.save_overrides(
+        {
+            "schema_version": 1,
+            "entities": {
+                "metrics": {
+                    "columns": {
+                        "RATE": {
+                            "formula": {
+                                "expression": "SUM(NUM) / SUM(DEN)",
+                                "recompute_from": ["DEN", "NUM"],
+                                "aggregation": "ratio_of_sums",
+                            }
+                        }
+                    }
+                }
+            },
+            "relationships": [],
+        }
+    )
+    order_mismatch = engine.load_view().as_tool()(["metrics"], columns=["RATE"])["data"]
+    mismatch_rate = order_mismatch["objetos"][0]["colunas"][0]
+    assert "formula" not in mismatch_rate and "formula_contract" not in mismatch_rate
+    assert any(
+        conflict["field"] == "formula" and conflict["reason"] == "formula_unverified_or_invalid"
+        for conflict in order_mismatch["override_conflicts"]
     )

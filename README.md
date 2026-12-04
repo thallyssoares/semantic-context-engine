@@ -115,6 +115,19 @@ defaults to a 64 KiB serialized payload ceiling and returns
 expressions served to consumers are limited to validated additive `SUM(x)` or
 `SUM(x) / SUM(y)` ratio-of-sums forms over numeric additive base columns; such
 validation is schema-level only and does not claim data coverage verification.
+Enrichment also reports `temporal_conflicts` when structural date/time types,
+the proposed column roles, and the selected `time_column` disagree. These are
+review signals, not automatic role rewrites; runtime continues to honor valid
+human overrides and marks the affected conflict. Older semantic artifacts get
+the same type/role check at read time.
+
+Generated formula candidates are exposed separately as `formula_proposals`.
+Each preserves operand order and distinguishes the proposed operator, schema
+checks, slice coverage, numerical evidence, and human approval. A two-operand
+legacy proposal has operator `unknown`; it is never promoted to
+`ratio_of_sums` by operand count. Formula proposals are not executable SQL and
+are not approval. Runtime formula expressions still come only from the
+restricted, schema-validated human override contract.
 
 ## Development checks
 
