@@ -2,16 +2,20 @@
 
 Semantic Context Engine (SCE) compiles an allowlisted warehouse into a versioned semantic catalog. Applications can publish snapshots and load them later through a read-only runtime, without a warehouse connection or model client.
 
-This repository contains the internal `0.3.0` candidate for `semantic-context-engine`; it has not been published, so do not assume `pip install semantic-context-engine` is available from an index. The API and snapshot format may change before a stable release; see [CHANGELOG.md](CHANGELOG.md). Provider verification is limited to mocked transport tests: no live-provider run or agent-level A/B evaluation is claimed.
+This repository contains the experimental `0.3.0a1` alpha candidate for `semantic-context-engine`; it has not been published, so do not assume `pip install semantic-context-engine` is available from an index. The API and snapshot format may change before a stable release; see [CHANGELOG.md](CHANGELOG.md). Provider verification is limited to mocked transport tests: no live-provider run or agent-level A/B evaluation is claimed.
 
-## Install from this checkout
+## Quickstart from a built wheel
+
+Build the wheel from this checkout, then install it into a virtual environment:
 
 ```bash
-python -m pip install '.[dev,duckdb]'
-python examples/demo/run_vertical.py
+python -m pip install build
+python -m build --wheel
+python -m pip install dist/semantic_context_engine-0.3.0a1-py3-none-any.whl
+python -c "from importlib.metadata import version; from semantic_context_engine import SemanticEngine; print(version('semantic-context-engine'))"
 ```
 
-The synthetic vertical creates a DuckDB database in memory, compiles and validates metadata, applies human overrides, publishes a snapshot, and reads it through the consumer API. Its fake `StructuredLLM` is deterministic test/demo code, not a production model adapter.
+The final command checks the installed package and prints `0.3.0a1`. To run the synthetic vertical example from a source checkout, install the DuckDB extra and run `python examples/demo/run_vertical.py`. The example uses a deterministic fake model, not a production provider.
 
 ## Use DuckDB from an application
 
