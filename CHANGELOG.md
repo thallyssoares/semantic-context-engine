@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0a1 (pre-release)
+
+- Prepared an experimental alpha package with Apache-2.0 licensing and SPDX metadata.
+- The local filesystem backend requires POSIX file locking. Model-proposed semantics and relationship warnings require review.
+- Live-provider and agent-level evaluations are not included in this alpha evidence.
+
 ## 0.3.0 (internal candidate; not published)
 
 - No-op publication now checks the pinned active-pointer token and human-override revision under the shared publication lock for the structural-diff `no_changes` path as well as same-version publication. A stale compiler returns a conflict without writing a candidate snapshot; same-version semantic changes fail explicitly to preserve immutable artifacts.
