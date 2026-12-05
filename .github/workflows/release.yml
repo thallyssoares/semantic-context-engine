@@ -1,45 +1,52 @@
-name: Release preparation (publication disabled)
+# First alpha release workflow; publication requires maintainer environment approval.
+name: Release 0.3.0a1
 
 on:
   workflow_dispatch:
     inputs:
-      reviewed_sha:
-        description: Full reviewed main commit SHA
-        required: true
-        type: string
+      publish:
+        description: Request PyPI publication (maintainer deployment approval still required)
+        type: boolean
+        default: false
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: sce-alpha-0-3-0a1
+  cancel-in-progress: false
+
+env:
+  APPROVED_SOURCE: '400ee63716844d2db96e6ad145180bbfb78cc24e'
 
 jobs:
-  verify:
-    if: github.ref == 'refs/heads/main'
+  build:
+    if: github.repository == 'thallyssoares/semantic-context-engine' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      manifest_sha: ${{ steps.manifest.outputs.sha }}
+      archive_digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
-      - name: Require exact reviewed ref
-        env:
-          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-          SOURCE_SHA: ${{ github.sha }}
-        run: |
-          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test "$SOURCE_SHA" = "$REVIEWED_SHA"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ env.APPROVED_SOURCE }}
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - name: Verify source and build artifacts
-        env:
-          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+      - name: Build only approved package source
         run: |
-          test "$(git rev-parse HEAD)" = "$REVIEWED_SHA"
+          test "$(git rev-parse HEAD)" = "$APPROVED_SOURCE"
           python -c 'import tomllib; assert tomllib.load(open("pyproject.toml", "rb"))["project"]["version"] == "0.3.0a1"'
-          python -m pip install build twine
+          python -m pip install build==1.3.0 twine==6.2.0
           python -m build
           python -m twine check dist/*
-          sha256sum dist/* > SHA256SUMS
-      - name: Install and verify wheel and sdist
+          test -f dist/semantic_context_engine-0.3.0a1-py3-none-any.whl
+          test -f dist/semantic_context_engine-0.3.0a1.tar.gz
+          test "$(find dist -mindepth 1 | wc -l)" -eq 2
+      - name: Verify installed wheel and sdist
         run: |
           python -m venv "$RUNNER_TEMP/wheel-env"
           python -m venv "$RUNNER_TEMP/sdist-env"
@@ -49,19 +56,53 @@ jobs:
           for envdir in wheel-env sdist-env; do
             "$RUNNER_TEMP/$envdir/bin/python" -I -c 'from importlib.metadata import version; from semantic_context_engine import SemanticEngine; assert version("semantic-context-engine") == "0.3.0a1"'
           done
+      - name: Bind distributions to source, workflow and run
+        id: manifest
+        run: |
+          mkdir -p release-bundle/dist
+          cp dist/*.whl dist/*.tar.gz release-bundle/dist/
+          cd release-bundle
+          printf 'source_sha=%s\nworkflow_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$APPROVED_SOURCE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > PROVENANCE
+          sha256sum PROVENANCE dist/* > SHA256SUMS
+          echo "sha=$(sha256sum SHA256SUMS | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          cat PROVENANCE SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload
         with:
-          name: verified-distributions-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            dist/*
-            SHA256SUMS
+          name: sce-0.3.0a1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-bundle/
           if-no-files-found: error
+          overwrite: false
+
+  audit:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: release-bundle
+      - name: Verify downloaded immutable artifact
+        working-directory: release-bundle
+        env:
+          EXPECTED_MANIFEST: ${{ needs.build.outputs.manifest_sha }}
+        run: |
+          test "$(sha256sum SHA256SUMS | cut -d ' ' -f1)" = "$EXPECTED_MANIFEST"
+          printf 'source_sha=%s\nworkflow_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$APPROVED_SOURCE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | cmp - PROVENANCE
+          sha256sum --strict -c SHA256SUMS
+          test -f dist/semantic_context_engine-0.3.0a1-py3-none-any.whl
+          test -f dist/semantic_context_engine-0.3.0a1.tar.gz
+          test "$(find dist -mindepth 1 | wc -l)" -eq 2
+      - name: Record approved source and artifact identity
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          ARCHIVE_DIGEST: ${{ needs.build.outputs.archive_digest }}
+        run: |
+          printf 'Artifact ID: %s\nArtifact archive digest (reported by upload): %s\n' "$ARTIFACT_ID" "$ARCHIVE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    # Deliberately disabled until a separately reviewed change establishes an
-    # approved-SHA trust anchor and the maintainer authorizes publication.
-    if: ${{ false }}
-    needs: verify
+    if: github.repository == 'thallyssoares/semantic-context-engine' && github.ref == 'refs/heads/main' && inputs.publish == true
+    needs: [build, audit]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -69,8 +110,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: verified-distributions-${{ github.run_id }}-${{ github.run_attempt }}
-      - run: sha256sum -c SHA256SUMS
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: release-bundle
+      - name: Recheck exact artifact after maintainer approval
+        working-directory: release-bundle
+        env:
+          EXPECTED_MANIFEST: ${{ needs.build.outputs.manifest_sha }}
+        run: |
+          test "$(sha256sum SHA256SUMS | cut -d ' ' -f1)" = "$EXPECTED_MANIFEST"
+          printf 'source_sha=%s\nworkflow_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$APPROVED_SOURCE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | cmp - PROVENANCE
+          sha256sum --strict -c SHA256SUMS
+          test -f dist/semantic_context_engine-0.3.0a1-py3-none-any.whl
+          test -f dist/semantic_context_engine-0.3.0a1.tar.gz
+          test "$(find dist -mindepth 1 | wc -l)" -eq 2
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
-          packages-dir: dist/
+          packages-dir: release-bundle/dist/
