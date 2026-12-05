@@ -82,6 +82,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           path: release-bundle
+          merge-multiple: true
       - name: Verify downloaded immutable artifact
         working-directory: release-bundle
         env:
@@ -112,6 +113,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           path: release-bundle
+          merge-multiple: true
       - name: Recheck exact artifact after maintainer approval
         working-directory: release-bundle
         env:
