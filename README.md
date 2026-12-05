@@ -6,16 +6,39 @@ This repository contains the experimental `0.3.0a1` alpha candidate for `semanti
 
 ## Quickstart from a built wheel
 
-Build the wheel from this checkout, then install it into a virtual environment:
+Build from this checkout and install the wheel with the DuckDB extra into a virtual environment:
 
 ```bash
 python -m pip install build
 python -m build --wheel
-python -m pip install dist/semantic_context_engine-0.3.0a1-py3-none-any.whl
-python -c "from importlib.metadata import version; from semantic_context_engine import SemanticEngine; print(version('semantic-context-engine'))"
+python -m pip install "dist/semantic_context_engine-0.3.0a1-py3-none-any.whl[duckdb]"
 ```
 
-The final command checks the installed package and prints `0.3.0a1`. To run the synthetic vertical example from a source checkout, install the DuckDB extra and run `python examples/demo/run_vertical.py`. The example uses a deterministic fake model, not a production provider.
+Run the following offline example. It uses synthetic in-memory data and a deterministic fake model; `MemoryStorage` lasts for the life of this process. No provider account is required.
+
+```python
+import duckdb
+from semantic_context_engine import DeterministicFakeLLM, MemoryStorage, SemanticEngine, load_view
+from semantic_context_engine.config import SemanticConfig
+from semantic_context_engine.registry import Registry
+from semantic_context_engine.sources.duckdb import DuckDBSource
+
+connection = duckdb.connect(':memory:')
+connection.execute('CREATE TABLE sales (order_id INTEGER, revenue DOUBLE)')
+connection.execute('INSERT INTO sales VALUES (1, 25.0), (2, 40.0)')
+objects = [{'key': 'sales', 'fqn': 'main.sales'}]
+config = SemanticConfig({'namespace': 'quickstart', 'source': {'type': 'duckdb'}, 'objects': objects, 'storage': {'uri': 'memory://'}})
+storage = MemoryStorage()
+engine = SemanticEngine(config, registry=Registry(storage, config.namespace), source=DuckDBSource(connection, objects), llm=DeterministicFakeLLM())
+report = engine.sync(publish=True, enrich=True, relations=False)
+assert report['status'] == 'published', report
+connection.close()
+result = load_view(storage, config.namespace).as_tool()()
+assert result['status'] == 'fresh', result
+print('published:', report['status'], '| runtime:', result['status'])
+```
+
+The output is `published: published | runtime: fresh`. For a larger example from a source checkout, run `python examples/demo/run_vertical.py` after installing the DuckDB extra.
 
 ## Use DuckDB from an application
 
@@ -40,7 +63,7 @@ engine = SemanticEngine(
 )
 preview = engine.sync()                 # dry run
 published = engine.sync(publish=True)   # publisher process
-view = engine.load_view(scope=["sales", "stores"])  # UI/tool scope hint, not an ACL
+view = engine.load_view(scope=["sales"])  # UI/tool scope hint, not an ACL
 catalog_tool = view.as_tool()           # one callable agent tool
 index = catalog_tool()                  # {status, catalog_version, override_revision, data}
 detail = catalog_tool(["sales"], columns=["revenue"])
@@ -57,7 +80,7 @@ Guidance is bound to the entity roles, formulas, and grain evidence used to comp
 
 When runtime serves a validated ratio-of-sums formula, it wraps the summed denominator in `NULLIF(..., 0)` so empty or zero denominators produce NULL.
 
-DuckDB can optionally profile JSON key paths and types to a configured depth of at most four, for up to 16 explicitly approved discriminator values per object. The result is capped at 256 paths and contains aggregate counts, never JSON leaf values; discovered key/type/slice evidence is stored in structural `variant_keys` and changes the fingerprint. Approved discriminator values become slice identifiers in saved evidence and runtime responses, so approve only values safe to persist and expose; unapproved values are excluded from profile results and are not added to model prompts. JSON key names and types are metadata too and may themselves be sensitive; allowlist only profiles whose keys, types, and approved slice values are safe for the configured storage and consumer/provider policy. Sampling and other source dialects are not supported yet. Formula coverage can use an opt-in `discriminator_profiles` allowlist on the object, returning count/non-null aggregates for proposed operands per approved slice. Among semantically plausible model-proposed candidates, a unique full-coverage candidate can be selected; ties, incomplete evidence, and exhausted budgets remain ambiguous or unverified. Coverage does not establish business meaning or approve a formula. Per-discriminator grain checks have a separate `discriminator_query_budget_per_object` (default `0`). Hierarchy inference is opt-in through `enrichment.hierarchy_query_budget_per_object` (default `0`) and checks only columns classified as dimensions or IDs using NULL-aware aggregate functional dependencies. You can further restrict candidates with `hierarchy_columns`. Empty data remains unverified; cycles/equivalent labels are suppressed from the exposed graph.
+DuckDB can optionally profile JSON key paths and types to a configured depth of at most four, for up to 16 explicitly approved discriminator values per object. The result is capped at 256 paths and contains aggregate counts, never JSON leaf values; discovered key/type/slice evidence is stored in structural `variant_keys` and changes the fingerprint. Approved discriminator values become slice identifiers in saved evidence and runtime responses, so approve only values safe to persist and expose; unapproved values are excluded from profile results and are not added to model prompts. JSON key names and types are metadata too and may themselves be sensitive; allowlist only profiles whose keys, types, and approved slice values are safe for the configured storage and consumer/provider policy. JSON profiling through other source dialects is not supported yet. Formula coverage can use an opt-in `discriminator_profiles` allowlist on the object, returning count/non-null aggregates for proposed operands per approved slice. Among semantically plausible model-proposed candidates, a unique full-coverage candidate can be selected; ties, incomplete evidence, and exhausted budgets remain ambiguous or unverified. Coverage does not establish business meaning or approve a formula. Per-discriminator grain checks have a separate `discriminator_query_budget_per_object` (default `0`). Hierarchy inference is opt-in through `enrichment.hierarchy_query_budget_per_object` (default `0`) and checks only columns classified as dimensions or IDs using NULL-aware aggregate functional dependencies. You can further restrict candidates with `hierarchy_columns`. Empty data remains unverified; cycles/equivalent labels are suppressed from the exposed graph.
 
 DuckDB validates declared conditional candidates with a bounded typed filter DSL (`eq`, `in`, `is_null`, `not_null`). Equality and membership filters must use explicitly approved discriminator values; reports state that metrics cover filtered rows. Supported relationship key transforms are identity, date, month, and approved JSON scalar paths with type checks; arbitrary expressions and time-only joins remain unsupported. JSON-path mappings require an approved discriminator condition. Formula coverage is aggregate evidence and does not replace human definition review. The deterministic evaluation helpers include a synthetic E01–E12 pocket matrix and separate infrastructure or blocked cases from quality scores; this is not the full agent-level A/B harness or live-model evaluation.
 
