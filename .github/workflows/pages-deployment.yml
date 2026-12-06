@@ -1,0 +1,51 @@
+name: Publish website
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Reviewed main commit SHA to publish
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.sha == inputs.reviewed_sha
+    runs-on: ubuntu-latest
+    env:
+      ASTRO_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.23.5'
+      - uses: actions/setup-python@7f4fc3e22c37d6ff65e88745f38bd3157c663f7c # v4
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'semantic-context-engine[duckdb]==0.3.0a1'
+      - run: npm ci
+        working-directory: website
+      - run: npm run build
+        working-directory: website
+      - run: python3 website/check_dist.py
+      - run: node website/check_search.mjs
+      - run: node website/check_pagefind_content.mjs
+      - run: python3 website/check_examples.py
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: website/dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
