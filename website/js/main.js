@@ -18,10 +18,13 @@ if (searchForm && searchInput && searchResults) {
     if (!query) { searchResults.textContent = 'Enter a search term.'; return; }
     const matches = [...document.querySelectorAll('main section[id], section#documentation')].filter(section => section.textContent.toLocaleLowerCase().includes(query));
     const guideMatches = (window.sceGuideIndex || []).filter(section => section.text.toLocaleLowerCase().includes(query));
-    if (!matches.length && !guideMatches.length) { searchResults.textContent = 'No matching sections.'; return; }
+    const currentPath = window.location.pathname.replace(/index\.html$/, '').replace(/\/?$/, '/');
+    const pageMatches = (window.scePagesIndex || []).filter(page => page.url !== currentPath && page.text.toLocaleLowerCase().includes(query));
+    if (!matches.length && !guideMatches.length && !pageMatches.length) { searchResults.textContent = 'No matching sections.'; return; }
     const list = document.createElement('ul');
     matches.forEach(section => { const li = document.createElement('li'); const a = document.createElement('a'); a.href = '#' + section.id; a.textContent = section.querySelector('h1,h2')?.textContent || section.id; li.append(a); list.append(li); });
     guideMatches.forEach(section => { const li = document.createElement('li'); const a = document.createElement('a'); a.href = section.url; a.textContent = 'Guide: ' + section.title; li.append(a); list.append(li); });
+    pageMatches.forEach(page => { const li = document.createElement('li'); const a = document.createElement('a'); a.href = page.url; a.textContent = page.title; li.append(a); list.append(li); });
     searchResults.append(list);
   });
 }

@@ -433,6 +433,8 @@ a:focus-visible, button:focus-visible, input:focus-visible { outline:3px solid #
 .synthetic-evidence .disclaimer { color: #F7F5EB; }
 .synthetic-evidence a { color: #A9BFFF; }
 .synthetic-evidence a:focus-visible { outline-color: #A9BFFF; }
+.docs-navigation { display:flex; flex-wrap:wrap; gap:0.75rem 1.25rem; padding-block:1rem; border-bottom:1px solid var(--line); }
+.docs-navigation a { color:var(--blue); }
 .synthetic-evidence.in-view .repeated-targets { animation: reveal-repetitions 700ms ease-out both; }
 @keyframes reveal-repetitions { from { stroke-dasharray: 100; stroke-dashoffset: 100; } to { stroke-dasharray: 100; stroke-dashoffset: 0; } }
 @media (prefers-reduced-motion: reduce) { .synthetic-evidence.in-view .repeated-targets { animation:none; } }

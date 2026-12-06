@@ -66,6 +66,9 @@ for path, page in pages.items():
 result = subprocess.run([sys.executable, str(root / 'generate_guide_index.py'), str(args.guide), '--check'], capture_output=True, text=True)
 if result.returncode:
     errors.append('Guide index check failed: ' + (result.stderr or result.stdout).strip())
+pages_result = subprocess.run([sys.executable, str(root / 'generate_pages_index.py'), '--check'], capture_output=True, text=True)
+if pages_result.returncode:
+    errors.append('Documentation index check failed: ' + (pages_result.stderr or pages_result.stdout).strip())
 if errors:
     print('\n'.join(errors), file=sys.stderr)
     raise SystemExit(1)
