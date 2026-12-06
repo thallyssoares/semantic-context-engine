@@ -84,7 +84,7 @@ Versioned catalog  --->  Read-only consumer runtime
 
 ## Why relationship evidence matters
 
-In the repository's synthetic retail example, a naive sales-to-target join produces a revenue sum of 700, while the independently computed reference total is 400. Valid SQL is not necessarily a valid business answer.
+In the repository's synthetic retail example, a naive sales-to-target join repeats target records: the sum of targets after the join is 700, while the independently computed reference sum is 400. Valid SQL is not necessarily a valid business answer.
 
 SCE exposes measured join behavior and uncertainty. It does not certify measure additivity, business formulas, or a generic pre-aggregation strategy.
 
