@@ -1,4 +1,146 @@
 ---
-import home from '../homepage.html?raw';
+const quickstart = "import duckdb\nfrom semantic_context_engine import MemoryStorage, SemanticEngine, load_view\nfrom semantic_context_engine.config import SemanticConfig\nfrom semantic_context_engine.registry import Registry\nfrom semantic_context_engine.sources.duckdb import DuckDBSource\n\nconnection = duckdb.connect(\":memory:\")\nconnection.execute(\"CREATE TABLE sales (order_id INTEGER, revenue DOUBLE)\")\nconnection.execute(\"INSERT INTO sales VALUES (1, 25.0), (2, 40.0)\")\n\nobjects = [{\"key\": \"sales\", \"fqn\": \"main.sales\"}]\nconfig = SemanticConfig({\n    \"namespace\": \"quickstart\",\n    \"source\": {\"type\": \"duckdb\"},\n    \"objects\": objects,\n    \"storage\": {\"uri\": \"memory://\"},\n})\nstorage = MemoryStorage()\nengine = SemanticEngine(\n    config,\n    registry=Registry(storage, config.namespace),\n    source=DuckDBSource(connection, objects),\n)\n\nreport = engine.sync(publish=True)\nconnection.close()\n\ncatalog = load_view(storage, config.namespace).as_tool()\nprint(report[\"status\"], catalog()[\"status\"])";
 ---
-<Fragment set:html={home} />
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Semantic Context Engine — 0.3.0a1</title>
+  <meta name="description" content="Compile data into reusable semantic context.">
+  <link rel="stylesheet" href="/semantic-context-engine/css/style.css">
+  <link rel="icon" type="image/svg+xml" href="/semantic-context-engine/favicon.svg">
+</head>
+<body>
+  <header class="hero">
+    <div class="wrapper">
+      <div class="logo">
+        <svg viewBox="0 0 100 30" aria-hidden="true">
+          <rect width="100" height="30" rx="4" fill="var(--paper)"/>
+          <polygon points="50,5 80,25 50,25 20,25" fill="var(--blue)"/>
+        </svg>
+        <span>SCE</span>
+      </div>
+      <nav>
+        <ul>
+          <li><a href="#hero">Hero</a></li>
+          <li><a href="#quickstart">Workflow</a></li>
+          <li><a href="#catalog">Catalog</a></li>
+          <li><a href="#evidence">Evidence</a></li>
+          <li><a href="#footer">Footer</a></li>
+        </ul>
+      </nav>
+      <a class="docs-search-link" href="/semantic-context-engine/docs/getting-started/?open-search=1">Search documentation</a>
+    </div>
+  </header>
+
+  <main>
+    <section id="hero" class="section">
+      <div class="wrapper">
+        <div class="hero-content">
+          <h1>Compile data into reusable semantic context</h1>
+          <p>Semantic Context Engine (SCE) is a Python library that compiles database metadata, optional model-generated semantic proposals, and measured relationship evidence into reusable, versioned catalogs.</p>
+          <div class="cta">
+            <a href="#quickstart" class="btn">Get started</a>
+            <a href="#documentation" class="btn">Documentation</a>
+          </div>
+        </div>
+        <aside class="hero-illustration">
+          <svg class="hero-layers" viewBox="0 0 400 320" role="img" aria-label="Three layers: structural metadata, semantic proposals and relational evidence">
+            <title>Structural, semantic, relational compilation layers</title>
+            <g class="structural">
+              <polygon points="200,170 360,235 200,300 40,235" fill="#101315"/>
+            </g>
+            <g class="semantic">
+              <polygon points="200,100 360,165 200,230 40,165" fill="#A6A9AC" stroke="#101315" stroke-width="2"/>
+              <path d="M80 165 200 215 320 165 M120 145 240 195 M160 125 280 175" fill="none" stroke="#555A5F" stroke-width="2"/>
+            </g>
+            <g class="relational">
+              <polygon points="200,25 360,90 200,155 40,90" fill="#083CC9"/>
+              <path d="M115 92 190 65 270 95 208 122 115 92 M190 65 208 122" fill="none" stroke="#F7F5EB" stroke-width="2"/>
+              <circle cx="115" cy="92" r="4" fill="#F7F5EB"/><circle cx="190" cy="65" r="4" fill="#F7F5EB"/><circle cx="270" cy="95" r="4" fill="#F7F5EB"/><circle cx="208" cy="122" r="4" fill="#F7F5EB"/>
+            </g>
+            <g class="layer-guides" aria-hidden="true"><path d="M40 90 V235 M360 90 V235" pathLength="100" fill="none" stroke="#E76A1F" stroke-width="2" stroke-dasharray="5 5"/></g>
+          </svg>
+        </aside>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section">
+      <div class="wrapper">
+        <h2>Real workflow — code and result</h2>
+        <p>Compile and publish once, then consume the catalog with <code>load_view</code> without the source database or a model.</p>
+        <div class="example-controls" hidden>
+          <div role="tablist" aria-label="Example view"><button type="button" role="tab" id="code-tab" aria-controls="code-panel" aria-selected="true">Code</button><button type="button" role="tab" id="result-tab" aria-controls="result-panel" aria-selected="false" tabindex="-1">Result</button></div>
+          <button type="button" id="copy-code">Copy code</button><span id="copy-status" role="status"></span>
+        </div>
+        <div id="code-panel"><pre><code id="example-code">{quickstart}</code></pre></div>
+        <div id="result-panel"><p>Expected: <code>published fresh</code>. This example intentionally uses deterministic compilation only.</p></div>
+      </div>
+    </section>
+
+    <section id="catalog" class="section">
+      <div class="wrapper">
+        <h2>Anatomy of a catalog</h2>
+        <ol>
+          <li>Structural metadata — inspect schema metadata and track changes</li>
+          <li>Semantic proposals — propose descriptions, roles, grain and formulas; record validation evidence and uncertainty</li>
+          <li>Relationship evidence — measure directional matching and join fanout; distinguish proposals from validated evidence</li>
+          <li>Published versioned artifact — apply human overrides, reuse unchanged evidence and publish versioned catalogs</li>
+        </ol>
+        <p>Measured evidence does not establish business definitions. Compilation uses the source and an optional model; consuming a published catalog uses storage.</p>
+      </div>
+    </section>
+
+    <section id="evidence" class="section">
+      <div class="wrapper">
+        <h2>Evidence matters</h2>
+        
+        <!-- Synthetic demo evidence visualization (MOTION.md) -->
+        <div class="synthetic-evidence" role="region" aria-label="700 vs 400 synthetic demo evidence">
+          <h3>Synthetic retail example — join behavior</h3>
+          
+          <p>In the repository's synthetic retail example, a naive sales-to-target join repeats target records: the sum of targets after the join is <strong>700</strong>, while the independently computed reference sum is <strong>400</strong>.</p>
+          
+          <!-- Accessible SVG diagram: target repetition in synthetic join -->
+          <svg class="target-repetition-diagram" viewBox="0 0 400 180" role="img" aria-labelledby="diagram-title diagram-desc">
+            <title id="diagram-title">Repeated targets in a synthetic join</title>
+            <desc id="diagram-desc">The independent sum of targets is 400. A naive join repeats target records, giving a sum of 700.</desc>
+            <rect x="10" y="10" width="170" height="155" fill="#F7F5EB"/>
+            <rect x="220" y="10" width="170" height="155" fill="#F7F5EB"/>
+            <text x="25" y="40" fill="#101315" font-size="14">Reference</text>
+            <text x="25" y="70" fill="#101315" font-size="24">400</text>
+            <text x="25" y="100" fill="#101315" font-size="12">Independent sum</text>
+            <text x="235" y="40" fill="#101315" font-size="14">Naive join</text>
+            <text x="235" y="70" fill="#101315" font-size="24">700</text>
+            <text x="235" y="100" fill="#101315" font-size="12">Repeated targets</text>
+            <path d="M25 120 H150 M235 120 H360" stroke="#083CC9" stroke-width="3"/>
+            <path class="repeated-targets" d="M235 132 H360 M235 144 H360" pathLength="100" stroke="#083CC9" stroke-width="3"/>
+            <path d="M185 85 H210 M202 77 L210 85 L202 93" fill="none" stroke="#F7F5EB" stroke-width="2"/>
+          </svg>
+          
+          <p class="disclaimer">Valid SQL is not necessarily a valid business answer. SCE exposes measured join behavior and uncertainty. It does not certify measure additivity, business formulas, or a generic pre-aggregation strategy.</p>
+          
+          <p>See <a href="https://github.com/thallyssoares/semantic-context-engine/blob/main/examples/demo/run_vertical.py">the offline demo</a> for the fixture and assertions.</p>
+        </div>
+        
+      </div>
+    </section>
+  </main>
+
+  <section id="documentation" class="section"><div class="wrapper"><h2>Documentation</h2><p>Start with <a href="/semantic-context-engine/docs/getting-started/">getting started</a>, explore <a href="/semantic-context-engine/docs/core-concepts/">core concepts</a>, <a href="/semantic-context-engine/docs/guides/">practical guides</a>, <a href="/semantic-context-engine/docs/application-integration/">application integration</a>, the <a href="/semantic-context-engine/docs/reference/">API reference</a>, and <a href="/semantic-context-engine/docs/trust/">trust and operations</a>, or read the <a href="https://github.com/thallyssoares/semantic-context-engine/blob/main/docs/consumer-guide.md">consumer guide</a>.</p></div></section>
+  <footer id="footer">
+    <div class="wrapper">
+      <small>&copy; 2026 Semantic Context Engine. <a href="https://github.com/thallyssoares/semantic-context-engine">Repository</a>.</small>
+      <nav>
+        <a href="#documentation">Docs</a>
+        <a href="https://github.com/thallyssoares/semantic-context-engine/tree/main/examples">Examples</a>
+        <a href="https://github.com/thallyssoares/semantic-context-engine">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script is:inline src="/semantic-context-engine/js/main.js" defer></script>
+
+</body>
+</html>

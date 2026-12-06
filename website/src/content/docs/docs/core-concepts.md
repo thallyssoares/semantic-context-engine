@@ -8,7 +8,7 @@ SCE inspects allowlisted source metadata and maintains structural fingerprints. 
 
 ### Structural compilation
 
-1. **Allowlisted objects**: Only columns/tables declared in the config `objects` list are processed. Undeclared data is silently excluded.
+1. **Allowlisted objects**: The config `objects` list selects which source objects can be described. The adapter discovers columns within each configured object; value sampling uses a separate per-column allowlist. These allowlists are not authorization controls.
 2. **Structural metadata**: Metadata includes columns, types, DDL, constraints and, when enabled, bounded JSON key/type evidence. This structural evidence contributes to the fingerprint. Sampling and profiling policies are recorded separately in provenance.
 3. **Optional enrichment**: A `StructuredLLM` may be injected via `enrichment_llm=` or `llm=` to propose descriptions, roles and formulas. Optional hierarchy inference uses deterministic, bounded checks; runtime exposes only paths supported by verified, non-vacuous evidence.
 4. **Relationship evidence**: Directional join metrics are computed for declared relationships. Fanout warnings and aggregate metrics are directional: they describe join behavior, not measure additivity or safe aggregation.

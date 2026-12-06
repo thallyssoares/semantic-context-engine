@@ -291,9 +291,12 @@ a:focus-visible, button:focus-visible, input:focus-visible { outline:3px solid #
 #page-search { flex-basis:100%; }
 #search-results ul { list-style:none; padding:0; }
 .hero-layers .structural { animation: layer-in 450ms ease-out both; }
-.hero-layers .semantic { animation: layer-in 600ms 450ms ease-out both; }
-.hero-layers .relational { animation: layer-in 700ms 1050ms ease-out both; }
+.hero-layers .semantic { animation: layer-rise 600ms 450ms ease-out both; }
+.hero-layers .relational { animation: layer-rise 700ms 1050ms ease-out both; }
+.hero-layers .layer-guides path { animation: guide-in 550ms 1750ms ease-out both; }
 @keyframes layer-in { from { opacity:0; } to { opacity:1; } }
+@keyframes layer-rise { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:translateY(0); } }
+@keyframes guide-in { from { stroke-dasharray:100; stroke-dashoffset:100; } to { stroke-dasharray:5 5; stroke-dashoffset:0; } }
 @media (prefers-reduced-motion: reduce) { .hero-layers .structural, .hero-layers .semantic, .hero-layers .relational { animation:none; } }
 body { font-size: 17px; }
 #hero .btn { display:inline-block; padding: 10px 20px; background:var(--blue); color:var(--paper); text-decoration:none; font-weight:600; }
@@ -328,7 +331,7 @@ body { font-size: 17px; }
   margin-left: var(--gutter);
   padding: 8px 16px;
   background: var(--panel);
-  color: var(--ink);
+  color: var(--panelText);
   border: 1px solid var(--line);
   border-radius: var(--borderRadius);
   font-family: var(--mono);
@@ -339,6 +342,7 @@ body { font-size: 17px; }
 
 #copy-code:hover {
   background: var(--blueOnDark);
+  color: var(--ink);
 }
 
 /* Copy status */
@@ -426,9 +430,6 @@ a:focus-visible, button:focus-visible, input:focus-visible { outline:3px solid #
   to { opacity: 1; transform: translateY(0); }
 }
 
-.synthetic-evidence.in-view {
-  animation: evidence-in 700ms ease-out forwards;
-}
 .synthetic-evidence { color: #F7F5EB; }
 .synthetic-evidence .disclaimer { color: #F7F5EB; }
 .synthetic-evidence a { color: #A9BFFF; }

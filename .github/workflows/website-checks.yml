@@ -1,29 +1,30 @@
-name: Website checks
-
+name: Website Checks
 on:
   push:
+    paths: ['website/**', 'docs/consumer-guide.md', '.github/workflows/website-checks.yml']
   pull_request:
-
+    paths: ['website/**', 'docs/consumer-guide.md', '.github/workflows/website-checks.yml']
+  workflow_dispatch:
 permissions:
   contents: read
-
 jobs:
-  validate:
+  verify:
     runs-on: ubuntu-latest
-    env:
-      ASTRO_TELEMETRY_DISABLED: 1
+    defaults:
+      run:
+        working-directory: website
     steps:
       - uses: actions/checkout@v4
-      - name: Validate legacy draft links and guide index
-        run: python3 website/check_site.py website docs/consumer-guide.md
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.23.5'
-      - name: Install locked website dependencies
-        run: npm ci --no-audit --no-fund
-        working-directory: website
-      - name: Build static site
-        run: npm run build
-        working-directory: website
-      - name: Validate generated routes and local links
-        run: python3 website/check_dist.py
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'semantic-context-engine[duckdb]==0.3.0a1'
+      - run: npm ci
+      - run: npm run build
+      - run: python3 check_dist.py
+      - run: node check_search.mjs
+      - run: node check_pagefind_content.mjs
+      - run: python3 check_examples.py

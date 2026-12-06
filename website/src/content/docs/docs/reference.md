@@ -32,9 +32,29 @@ LocalStorage(base_dir='~/.semantic_context_engine')
 
 `load_view` returns a read-only view. `view.as_tool()` returns a callable: invoke `tool()` for an index and `tool(["sales"], columns=["revenue"])` for selected details. Do not pass object or column arguments to `as_tool()`; pass them to its returned callable. See [application integration](/semantic-context-engine/docs/application-integration/) for freshness, scope and storage boundaries.
 
+For the [offline quickstart](/semantic-context-engine/docs/getting-started/#quickstart--offline-example), the callable's index includes this observed excerpt. `catalog_version` and `override_revision` are also returned but are omitted here because their values vary by run. Existing result keys such as `chave` and `tabela` are shown as returned; they are not renamed by this documentation.
+
+```json
+{
+  "status": "fresh",
+  "data": [{"chave": "sales", "tabela": "main.sales", "descricao": ""}]
+}
+```
+
 ## Selected configuration defaults
 
 A valid configuration explicitly provides namespace, source and storage, as well as an object allowlist. Defaults below were observed on a minimal valid 0.3.0a1 configuration; consult the consumer guide for supported fields, validation and units.
+
+This configuration is taken from the runnable offline quickstart. `objects` selects source objects; sampling values requires its own separate, explicit per-column allowlist.
+
+```python
+config = SemanticConfig({
+    "namespace": "quickstart",
+    "source": {"type": "duckdb"},
+    "objects": [{"key": "sales", "fqn": "main.sales"}],
+    "storage": {"uri": "memory://"},
+})
+```
 
 - `enrichment.query_budget_per_object=2` limits aggregate grain-check queries per object, not model calls. The hierarchy query budget per object defaults to 0; formula coverage query budget per object to 4; discriminator query budget per object to 0.
 - Sampling: disabled; mode `rows`; maximum rows per object: 5; maximum values per column: 5; sampling payload limit: 8192 bytes; sampling value limit: 256 bytes; `sampling.max_queries_per_run=0`. These sampling limits are distinct from the runtime payload ceiling.

@@ -25,6 +25,7 @@ for path, page in pages.items():
     for ref in page.refs:
         url = urlsplit(ref)
         if url.scheme or url.netloc: continue
+        
         if url.path.startswith('/'):
             if not url.path.startswith(base):
                 errors.append(f'{path}: path outside base: {ref}')
