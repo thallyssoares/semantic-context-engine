@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <rect width="100" height="100" rx="4" fill="#083CC9"/>
+  <polygon points="50,5 80,25 50,25 20,25" fill="#F7F5EB"/>
+  <text x="50" y="50" font-family="Arial Narrow, sans-serif" font-size="14" fill="#F7F5EB" text-anchor="middle">SCE</text>
+</svg>

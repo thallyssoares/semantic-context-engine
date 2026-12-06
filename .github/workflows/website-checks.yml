@@ -1,0 +1,30 @@
+name: Website Checks
+on:
+  push:
+    paths: ['website/**', 'docs/consumer-guide.md', '.github/workflows/website-checks.yml']
+  pull_request:
+    paths: ['website/**', 'docs/consumer-guide.md', '.github/workflows/website-checks.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'semantic-context-engine[duckdb]==0.3.0a1'
+      - run: npm ci
+      - run: npm run build
+      - run: python3 check_dist.py
+      - run: node check_search.mjs
+      - run: node check_pagefind_content.mjs
+      - run: python3 check_examples.py
