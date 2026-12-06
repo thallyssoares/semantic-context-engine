@@ -10,7 +10,20 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    env:
+      ASTRO_TELEMETRY_DISABLED: 1
     steps:
       - uses: actions/checkout@v4
-      - name: Validate local links and guide index
+      - name: Validate legacy draft links and guide index
         run: python3 website/check_site.py website docs/consumer-guide.md
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Install locked website dependencies
+        run: npm ci --no-audit --no-fund
+        working-directory: website
+      - name: Build static site
+        run: npm run build
+        working-directory: website
+      - name: Validate generated routes and local links
+        run: python3 website/check_dist.py
