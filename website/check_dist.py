@@ -45,6 +45,17 @@ if not (root / 'pagefind' / 'pagefind.js').is_file():
     errors.append('Pagefind search output is missing')
 for slug in ('getting-started', 'core-concepts', 'guides', 'application-integration', 'reference', 'trust'):
     if not (root / 'docs' / slug / 'index.html').is_file(): errors.append(f'Missing documentation route: {slug}')
+reference_index_path = (root / 'docs' / 'reference' / 'index.html').resolve()
+reference_index = pages.get(reference_index_path)
+legacy_reference_anchors = ('imports', 'engine-and-publication', 'runtime', 'selected-configuration-defaults', 'command-line', 'extension-contracts')
+if reference_index is None:
+    errors.append('Missing Python Reference index for legacy anchor check')
+else:
+    for anchor in legacy_reference_anchors:
+        if anchor not in reference_index.ids:
+            errors.append(f'Missing legacy Python Reference anchor: #{anchor}')
+        if f'#{anchor}' not in reference_index.refs:
+            errors.append(f'Missing Python Reference compatibility link: #{anchor}')
 if errors:
     raise SystemExit('\n'.join(errors))
 print(f'Validated {len(pages)} generated HTML pages, local links, routes and Pagefind output.')
