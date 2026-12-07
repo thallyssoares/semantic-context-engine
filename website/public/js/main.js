@@ -22,20 +22,27 @@ if (controls && tabs.length === 2 && panels.every(Boolean)) {
       event.preventDefault(); selectTab(next, true);
     });
   });
-  document.querySelector('#copy-code').addEventListener('click', async () => {
-    const status = document.querySelector('#copy-status');
-    try { await navigator.clipboard.writeText(document.querySelector('#example-code').textContent); status.textContent = 'Code copied.'; }
-    catch { status.textContent = 'Copy unavailable. Select the code and copy it manually.'; }
+
+}
+
+const copyButton = document.querySelector('#copy-code');
+const copyStatus = document.querySelector('#copy-status');
+const exampleCode = document.querySelector('#example-code');
+if (copyButton && copyStatus && exampleCode) {
+  copyButton.hidden = false;
+  copyButton.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(exampleCode.textContent); copyStatus.textContent = 'Code copied.'; }
+    catch { copyStatus.textContent = 'Copy unavailable. Select the code and copy it manually.'; }
   });
 }
 
 // Synthetic evidence animation on viewport enter (MOTION.md)
 document.addEventListener('DOMContentLoaded', function() {
-  const evidenceSection = document.querySelector('.synthetic-evidence');
+  const evidenceSection = document.querySelector('#evidence .evidence');
   if (!evidenceSection) return;
   if (typeof window.IntersectionObserver !== 'function') return;
   
-  const evidenceTitle = evidenceSection.querySelector('h3');
+  const evidenceTitle = evidenceSection.querySelector('h2');
   if (!evidenceTitle) return;
   
   // Intersection Observer for enter animation
@@ -51,3 +58,14 @@ document.addEventListener('DOMContentLoaded', function() {
   
   observer.observe(evidenceSection);
 });
+
+const installButton = document.querySelector('#copy-install');
+const installText = document.querySelector('#install');
+const installStatus = document.querySelector('#install-status');
+if (installButton && installText && installStatus) {
+  installButton.hidden = false;
+  installButton.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(installText.textContent); installStatus.textContent = 'Copied.'; }
+    catch { installStatus.textContent = 'Copy unavailable. Select the command and copy it manually.'; }
+  });
+}
