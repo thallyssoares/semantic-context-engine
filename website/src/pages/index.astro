@@ -15,7 +15,12 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
   <header class="hero">
     <div class="wrapper">
       <div class="logo">
-        <svg viewBox="0 0 50 50" aria-hidden="true"><path d="M3 34 25 23 47 34 25 45Z" fill="#101315"/><path d="M3 23 25 12 47 23 25 34Z" fill="#a6a9ac"/><path d="M3 12 25 1 47 12 25 23Z" fill="#083cc9"/></svg><b>SCE</b>
+        <svg viewBox="0 0 100 46" aria-hidden="true">
+          <path d="M3,34 25,23 47,34 25,45Z" fill="#101315"/>
+          <path d="M3,23 25,12 47,23 25,34Z" fill="#a6a9ac"/>
+          <path d="M3,12 25,1 47,12 25,23Z" fill="#083cc9"/>
+          <text x="50" y="23" fill="#101315" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" letter-spacing="0.08em" text-transform="uppercase">SCE</text>
+        </svg>
         <span>Semantic Context Engine</span>
       </div>
       <nav>
@@ -23,9 +28,9 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
           <li><a href="#documentation">Docs</a></li>
           <li><a href="#catalog">Concepts</a></li>
           <li><a href="#workflow">Examples</a></li>
-          <li><a href="#documentation">API</a></li>
+          <li><a href="/semantic-context-engine/docs/reference/">API</a></li>
           <li><a href="https://github.com/thallyssoares/semantic-context-engine">GitHub</a></li>
-          <li class="search"><a href="./docs/getting-started/?open-search=1">Search docs</a></li>
+          <li class="search"><a href="/semantic-context-engine/docs/getting-started/?open-search=1">Search docs</a></li>
         </ul>
       </nav>
     </div>
@@ -46,11 +51,19 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
             </div>
           </div>
         </div>
-        <aside class="hero-illustration"><svg class="hero-layers" viewBox="0 0 600 460" role="img" aria-label="Conceptual exploded diagram: structural schema at bottom, semantic proposals in the middle, measured relationships on top."><defs><pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="#70757a" stroke-width=".65"/></pattern><pattern id="bluegrid" width="22" height="22" patternUnits="userSpaceOnUse"><path d="M22 0H0V22" fill="none" stroke="#f7f5eb" stroke-opacity=".16" stroke-width=".6"/></pattern><clipPath id="topclip"><path d="M240 24 451 119 240 214 29 119Z"/></clipPath><clipPath id="midclip"><path d="M240 118 451 213 240 308 29 213Z"/></clipPath></defs><g opacity=".55" stroke="#c9c9c0" fill="none"><circle cx="240" cy="223" r="211"/><circle cx="240" cy="223" r="173"/><path d="M12 223H469M240 2V445M28 64 452 382M28 382 452 64"/><path d="M25 425H455M25 419V432M240 419V432M455 419V432"/></g>
-<g class="layer"><path d="M240 220 451 315 240 410 29 315Z" fill="#d7d8d3" stroke="#101315"/><g transform="matrix(1 .45 -1 .45 240 220)"><rect width="211" height="211" fill="url(#grid)"/><path d="M24 24H96V48H24ZM120 72H192V96H120ZM48 144H120V168H48Z" fill="#083cc9" opacity=".8"/><path d="M0 0H211V211H0Z" fill="none" stroke="#101315" stroke-width="1.2"/></g></g>
-<g class="layer l2"><path d="M240 118 451 213 240 308 29 213Z" fill="#f7f5eb" stroke="#101315"/><g clip-path="url(#midclip)" fill="none" stroke="#667078" stroke-width=".8"><path d="M8 200Q120 100 250 194T475 210M8 212Q120 112 250 206T475 222M8 224Q120 124 250 218T475 234M8 236Q120 136 250 230T475 246M8 248Q120 148 250 242T475 258M8 260Q120 160 250 254T475 270M8 272Q120 172 250 266T475 282M8 284Q120 184 250 278T475 294"/></g><g font-family="monospace" font-size="11" fill="#101315"><path d="M124 198H187M258 221H339M194 260H260" stroke="#101315"/><rect x="120" y="182" width="71" height="22" fill="#f7f5eb" stroke="#101315"/><text x="127" y="197">GRAIN</text><rect x="253" y="205" width="92" height="22" fill="#f7f5eb" stroke="#101315"/><text x="260" y="220">ROLE</text><rect x="189" y="244" width="87" height="22" fill="#f7f5eb" stroke="#101315"/><text x="196" y="259">FORMULA?</text></g></g>
+        <aside class="hero-illustration"><svg class="hero-layers" viewBox="0 0 600 460" role="img" aria-label="Conceptual exploded diagram: structural schema at bottom, semantic proposals in the middle, measured relationships on top."><defs><pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="#70757a" stroke-width=".65"/></pattern><pattern id="bluegrid" width="22" height="22" patternUnits="userSpaceOnUse"><path d="M22 0H0V22" fill="none" stroke="#f7f5eb" stroke-opacity=".16" stroke-width=".6"/></pattern><clipPath id="topclip"><path d="M240 24 451 119 240 214 29 119Z"/></clipPath><clipPath id="midclip"><path d="M240 118 451 213 240 308 29 213Z"/></clipPath></defs><g class="layer"><path d="M240 220 451 315 240 410 29 315Z" fill="#d7d8d3" stroke="#101315"/><g transform="matrix(1 .45 -1 .45 240 220)"><rect width="211" height="211" fill="url(#grid)"/><path d="M24 24H96V48H24ZM120 72H192V96H120ZM48 144H120V168H48Z" fill="#083cc9" opacity=".8"/><path d="M0 0H211V211H0Z" fill="none" stroke="#101315" stroke-width="1.2"/></g></g>
+<g class="layer l2"><path d="M240 118 451 213 240 308 29 213Z" fill="#f7f5eb" stroke="#101315"/><g clip-path="url(#midclip)" fill="none" stroke="#667078" stroke-width=".8"><path d="M8 200Q120 100 250 194T475 210M8 212Q120 112 250 206T475 222M8 224Q120 124 250 218T475 234M8 236Q120 136 250 230T475 246M8 248Q120 148 250 242T475 258M8 260Q120 160 250 254T475 270M8 272Q120 172 250 266T475 282M8 284Q120 184 250 278T475 294"/></g><g font-family="monospace" font-size="11" fill="#101315"><path d="M124 198H187M258 221H339M194 260H260" stroke="#101315"/><rect x="120" y="182" width="71" height="22" fill="#f7f5eb" stroke="#101315"/><text x="127" y="197">GRAIN</text><rect x="253" y="205" width="92" height="22" fill="#f7f5eb" stroke="#101315"/><text x="260" y="220">ROLE</text><rect x="189" y="244" width="87" height="22" fill="#f7f5eb" stroke="#101315"/><text x="196" y="259">FORMULA</text></g></g>
 <g class="layer l3"><path d="M240 24 451 119 240 214 29 119Z" fill="#083cc9" stroke="#101315"/><g clip-path="url(#topclip)"><rect x="0" y="0" width="470" height="240" fill="url(#bluegrid)"/><g stroke="#f7f5eb" stroke-opacity=".42" fill="none"><path d="M25 90Q120 0 240 90T470 110M25 104Q120 14 240 104T470 124M25 118Q120 28 240 118T470 138M25 132Q120 42 240 132T470 152M25 146Q120 56 240 146T470 166"/></g></g><g fill="none" stroke="#f7f5eb" stroke-width="2"><path d="M112 119 188 76 258 128 340 91 383 133M188 76 212 170 258 128"/><path d="M258 128 383 133" stroke="#ffbc82" stroke-dasharray="5 5"/></g><g fill="#f7f5eb" stroke="#083cc9" stroke-width="1.5"><circle cx="112" cy="119" r="6"/><circle cx="188" cy="76" r="7"/><circle cx="258" cy="128" r="8"/><circle cx="340" cy="91" r="6"/><circle cx="383" cy="133" r="6"/><circle cx="212" cy="170" r="6"/></g></g>
-<g class="guides" stroke="#101315" fill="none" stroke-width="1"><path d="M29 119V315M451 119V315M240 214V410" stroke-dasharray="4 5"/><path d="M451 119H482M451 213H482M451 315H482"/><g fill="#101315" stroke="none"><rect x="478" y="115" width="8" height="8"/><rect x="478" y="209" width="8" height="8"/><rect x="478" y="311" width="8" height="8"/></g></g><g fill="#101315" font-family="monospace" font-size="12" font-weight="700"><text x="493" y="116">RELATIONAL</text><text x="493" y="132" font-size="10" font-weight="400">03 / EVIDENCE</text><text x="493" y="210">SEMANTIC</text><text x="493" y="226" font-size="10" font-weight="400">02 / PROPOSALS</text><text x="493" y="312">STRUCTURAL</text><text x="493" y="328" font-size="10" font-weight="400">01 / METADATA</text></g></svg><p>Conceptual · not measured data</p></aside>
+<g class="guides" stroke="#101315" fill="none" stroke-width="1"><path d="M29 119V315M451 119V315M240 214V410" stroke-dasharray="4 5"/><path d="M451 119H482M451 213H482M451 315H482"/><g fill="#101315" stroke="none"><rect x="478" y="115" width="8" height="8"/><rect x="478" y="209" width="8" height="8"/><rect x="478" y="311" width="8" height="8"/></g></g><g fill="#101315" font-family="monospace" font-size="12" font-weight="700"><text x="493" y="116">RELATIONAL</text><text x="493" y="132" font-size="10" font-weight="400">03 / EVIDENCE</text><text x="493" y="210">SEMANTIC</text><text x="493" y="226" font-size="10" font-weight="400">02 / PROPOSALS</text><text x="493" y="312">STRUCTURAL</text><text x="493" y="328" font-size="10" font-weight="400">01 / METADATA</text></g></svg><p>Conceptual · not measured data</p>
+
+<div class="mobile-legend" aria-label="Diagram layers">
+  <p><strong>Diagram layers</strong></p>
+  <ul>
+    <li><strong>Structural:</strong> Schema metadata and fingerprints</li>
+    <li><strong>Semantic:</strong> Grain, role and formula proposals</li>
+    <li><strong>Relational:</strong> Measured relationship evidence</li>
+  </ul>
+</div></aside>
       </div>
     </section>
 
@@ -60,7 +73,37 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
         <div class="workflow-container">
           <div class="editor">
             <div class="bar"><span># Example workflow</span><a href="https://thallyssoares.github.io/semantic-context-engine/docs/getting-started/">Full example ↗</a></div>
-            <pre><code id="example-code">{quickstart}</code></pre>
+            <pre><code id="example-code">
+<span class="comment">import duckdb</span>
+<span class="kw">from</span> semantic_context_engine <span class="kw">import</span> MemoryStorage, SemanticEngine, load_view
+<span class="kw">from</span> semantic_context_engine.config <span class="kw">import</span> SemanticConfig
+<span class="kw">from</span> semantic_context_engine.registry <span class="kw">import</span> Registry
+<span class="kw">from</span> semantic_context_engine.sources.duckdb <span class="kw">import</span> DuckDBSource
+
+<span class="kw">connection</span> = duckdb.connect(<span class="str">":memory:"</span>)
+<span class="kw">connection</span>.execute(<span class="str">"CREATE TABLE sales (order_id INTEGER, revenue DOUBLE)"</span>)
+<span class="kw">connection</span>.execute(<span class="str">"INSERT INTO sales VALUES (1, 25.0), (2, 40.0)"</span>)
+
+<span class="kw">objects</span> = [&#123;"key": "sales", "fqn": "main.sales"&#125;]
+<span class="kw">config</span> = SemanticConfig(&#123;
+    "namespace": "quickstart",
+    "source": &#123;"type": "duckdb"&#125;,
+    "objects": objects,
+    "storage": &#123;"uri": "memory://"&#125;,
+&#125;)
+<span class="kw">storage</span> = MemoryStorage()
+<span class="kw">engine</span> = SemanticEngine(
+    config,
+    registry=Registry(storage, config.namespace),
+    source=DuckDBSource(connection, objects),
+)
+
+<span class="kw">report</span> = engine.sync(publish=<span class="kw">True</span>)
+<span class="kw">connection</span>.close()
+
+<span class="kw">catalog</span> = load_view(storage, config.namespace).as_tool()
+<span class="kw">print</span>(report["status"], catalog()[<span class="str">"status"</span>])
+</code></pre>
           </div>
           <div class="result">
             <div class="bar"><span>OUTPUT &gt; published fresh</span><span>Offline / deterministic</span></div>
@@ -84,66 +127,19 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
         <h2>Compilation architecture</h2>
         <div class="architecture-strip">
           <div class="step">
-            <svg viewBox="0 0 200 150" aria-hidden="true" role="img">
-              <g fill="#101315">
-                <rect x="20" y="20" width="160" height="110" rx="4"/>
-                <text x="100" y="85" text-anchor="middle" fill="#f7f5eb" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" letter-spacing="0.08em" text-transform="uppercase">STRUCTURAL</text>
-              </g>
-              <g fill="#083cc9">
-                <rect x="60" y="60" width="80" height="40" rx="2"/>
-                <text x="100" y="95" text-anchor="middle" fill="#f7f5eb" font-size="10" font-family="IBM Plex Mono, ui-monospace, monospace">01</text>
-              </g>
-            </svg>
-            <h3>Structural</h3>
-            <p>Inspect schema metadata and track metadata changes.</p>
+            <svg viewBox="0 0 210 100" aria-hidden="true" role="img"><g stroke="#101315" fill="none"><rect x="20" y="14" width="145" height="72"/><path d="M20 34H165M20 52H165M20 70H165M65 34V86M115 34V86"/></g><rect x="20" y="14" width="145" height="20" fill="#101315"/><rect x="66" y="53" width="48" height="16" fill="#083cc9"/></svg><h3>Structural</h3><p>Inspect allowlisted objects and track metadata fingerprints.</p>
           </div>
           
           <div class="step">
-            <svg viewBox="0 0 200 150" aria-hidden="true" role="img">
-              <g fill="#A6A9AC">
-                <rect x="20" y="20" width="160" height="110" rx="4"/>
-                <text x="100" y="85" text-anchor="middle" fill="#101315" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" letter-spacing="0.08em" text-transform="uppercase">SEMANTIC</text>
-              </g>
-              <g fill="#083cc9">
-                <rect x="60" y="60" width="80" height="40" rx="2"/>
-                <text x="100" y="95" text-anchor="middle" fill="#f7f5eb" font-size="10">02</text>
-              </g>
-            </svg>
-            <h3>Semantic</h3>
-            <p>Propose descriptions, roles, grain and formulas with validation evidence and uncertainty.</p>
+            <svg viewBox="0 0 210 100" aria-hidden="true" role="img"><g fill="#f7f5eb" stroke="#101315"><path d="M10 50 100 10 190 50 100 90Z"/><path d="M40 38 130 78M70 24 160 64M40 64 130 24M70 78 160 38"/></g><rect x="76" y="33" width="60" height="28" fill="#083cc9"/><text x="106" y="51" text-anchor="middle" font-size="11" fill="white" font-family="monospace">GRAIN?</text></svg><h3>Semantic</h3><p>Propose roles, grain and formulas with optional model enrichment.</p>
           </div>
           
           <div class="step">
-            <svg viewBox="0 0 200 150" aria-hidden="true" role="img">
-              <g fill="#F7B56D">
-                <rect x="20" y="20" width="160" height="110" rx="4"/>
-                <g fill="#101315">
-                  <rect x="40" y="40" width="120" height="80" rx="4"/>
-                  <text x="100" y="85" text-anchor="middle" fill="#f7f5eb" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10" letter-spacing="0.08em" text-transform="uppercase">03</text>
-                </g>
-              </g>
-              <g fill="#083cc9">
-                <rect x="80" y="80" width="40" height="40" rx="2"/>
-                <text x="100" y="105" text-anchor="middle" fill="#f7f5eb" font-size="10">03</text>
-              </g>
-            </svg>
-            <h3>Relational</h3>
-            <p>Measure directional matching, cardinality and fanout; distinguish proposals from validated evidence.</p>
+            <svg viewBox="0 0 210 100" aria-hidden="true" role="img"><g stroke="#101315" fill="none"><path d="M40 48 100 19 165 46 100 82 40 48"/><path d="M100 19 100 82" stroke-dasharray="4 4"/></g><g fill="#083cc9"><circle cx="40" cy="48" r="9"/><circle cx="100" cy="19" r="9"/><circle cx="165" cy="46" r="9"/><circle cx="100" cy="82" r="9"/></g></svg><h3>Relational</h3><p>Measure directional match, cardinality and fanout evidence.</p>
           </div>
           
           <div class="step">
-            <svg viewBox="0 0 200 150" aria-hidden="true" role="img">
-              <g fill="#181C20">
-                <rect x="20" y="20" width="160" height="110" rx="4"/>
-                <text x="100" y="85" text-anchor="middle" fill="#f7d6a6" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" letter-spacing="0.08em" text-transform="uppercase">PUBLICATION</text>
-              </g>
-              <g fill="#083cc9">
-                <rect x="60" y="60" width="80" height="40" rx="2"/>
-                <text x="100" y="95" text-anchor="middle" fill="#f7f5eb" font-size="10">04</text>
-              </g>
-            </svg>
-            <h3>Publication</h3>
-            <p>Apply human overrides, reuse unchanged evidence and publish versioned catalogs.</p>
+            <svg viewBox="0 0 210 100" aria-hidden="true" role="img"><g stroke="#101315" fill="#f7f5eb"><path d="M36 14H135L158 37V87H36Z"/><path d="M135 14V37H158M50 48H145M50 60H130M50 72H112"/></g><rect x="126" y="58" width="56" height="29" fill="#083cc9"/><text x="154" y="77" fill="white" font-size="12" text-anchor="middle" font-family="monospace">v.</text></svg><h3>Publish</h3><p>Apply valid overrides; consume versioned context without the source or model.</p>
           </div>
         </div>
         <p>Measured evidence does not establish business definitions. Compilation uses the source and an optional model; consumption uses storage.</p>
