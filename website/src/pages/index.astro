@@ -1,40 +1,31 @@
 ---
-const quickstart = "import duckdb\nfrom semantic_context_engine import MemoryStorage, SemanticEngine, load_view\nfrom semantic_context_engine.config import SemanticConfig\nfrom semantic_context_engine.registry import Registry\nfrom semantic_context_engine.sources.duckdb import DuckDBSource\n\nconnection = duckdb.connect(\":memory:\")\nconnection.execute(\"CREATE TABLE sales (order_id INTEGER, revenue DOUBLE)\")\nconnection.execute(\"INSERT INTO sales VALUES (1, 25.0), (2, 40.0)\")\n\nobjects = [{\"key\": \"sales\", \"fqn\": \"main.sales\"}]\nconfig = SemanticConfig({\n    \"namespace\": \"quickstart\",\n    \"source\": {\"type\": \"duckdb\"},\n    \"objects\": objects,\n    \"storage\": {\"uri\": \"memory://\"},\n})\nstorage = MemoryStorage()\nengine = SemanticEngine(\n    config,\n    registry=Registry(storage, config.namespace),\n    source=DuckDBSource(connection, objects),\n)\n\nreport = engine.sync(publish=True)\nconnection.close()\n\ncatalog = load_view(storage, config.namespace).as_tool()\nprint(report[\"status\"], catalog()[\"status\"])";
+import { Code } from 'astro:components';
+import SiteHeader from '../components/SiteHeader.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const workflowCode = `# After the setup in the full example
+report = engine.sync(publish=True)
+connection.close()
+
+view = load_view(storage, "quickstart")
+catalog = view.as_tool()
+report_status = report["status"]
+runtime_status = catalog()["status"]
+print(report_status, runtime_status)`;
 ---
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Semantic Context Engine — 0.3.0a1</title>
+  <title>Semantic Context Engine</title>
   <meta name="description" content="Compile data into reusable semantic context.">
-  <link rel="stylesheet" href="/semantic-context-engine/css/style.css">
-  <link rel="icon" type="image/svg+xml" href="/semantic-context-engine/favicon.svg">
+  <link rel="stylesheet" href={`${base}/css/style.css`}>
+  <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`}>
 </head>
 <body>
-  <header class="hero">
-    <div class="wrapper">
-      <div class="logo">
-        <svg viewBox="0 0 100 46" aria-hidden="true">
-          <path d="M3,34 25,23 47,34 25,45Z" fill="#101315"/>
-          <path d="M3,23 25,12 47,23 25,34Z" fill="#a6a9ac"/>
-          <path d="M3,12 25,1 47,12 25,23Z" fill="#083cc9"/>
-          <text x="50" y="23" fill="#101315" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" letter-spacing="0.08em" text-transform="uppercase">SCE</text>
-        </svg>
-        <span>Semantic Context Engine</span>
-      </div>
-      <nav>
-        <ul aria-label="Main">
-          <li><a href="#documentation">Docs</a></li>
-          <li><a href="#catalog">Concepts</a></li>
-          <li><a href="#workflow">Examples</a></li>
-          <li><a href="/semantic-context-engine/docs/reference/">API</a></li>
-          <li><a href="https://github.com/thallyssoares/semantic-context-engine">GitHub</a></li>
-          <li class="search"><a href="/semantic-context-engine/docs/getting-started/?open-search=1">Search docs</a></li>
-        </ul>
-      </nav>
-    </div>
-  </header>
+  <SiteHeader />
 
   <main>
     <section id="hero" class="section">
@@ -43,11 +34,11 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
           <h1>Compile data into<br>reusable semantic<br><em>context.</em></h1>
           <p>A Python library that compiles database structure, optional semantic proposals and measured relationship evidence into versioned catalogs for AI applications.</p>
           <div class="actions">
-            <a href="/semantic-context-engine/docs/getting-started/" class="btn primary">Get started →</a>
-            <a href="#documentation" class="btn">Read the docs</a>
+            <a href={`${base}/docs/getting-started/`} class="btn primary">Get started →</a>
+            <a href="https://github.com/thallyssoares/semantic-context-engine" class="btn secondary">GitHub ↗</a>
             <div class="install">
               <code id="install">pip install 'semantic-context-engine[duckdb]==0.3.0a1'</code>
-              <button id="copy-install" class="copy" type="button" hidden>Copy</button><span id="install-status" role="status" aria-live="polite"></span>
+              <button class="copy" type="button" data-copy-text="pip install 'semantic-context-engine[duckdb]==0.3.0a1'" data-copy-status="install-status">Copy</button><span id="install-status" role="status" aria-live="polite"></span>
             </div>
           </div>
         </div>
@@ -67,58 +58,24 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
       </div>
     </section>
 
-    <section id="workflow" class="workflow">
+    <section id="workflow" class="workflow-example section" aria-labelledby="workflow-title">
       <div class="wrapper">
-        <h2>Real workflow — code and result</h2>
-        <div class="workflow-container">
-          <div class="editor">
-            <div class="bar"><span># Example workflow</span><a href="https://thallyssoares.github.io/semantic-context-engine/docs/getting-started/">Full example ↗</a></div>
-            <pre><code id="example-code">
-<span class="comment">import duckdb</span>
-<span class="kw">from</span> semantic_context_engine <span class="kw">import</span> MemoryStorage, SemanticEngine, load_view
-<span class="kw">from</span> semantic_context_engine.config <span class="kw">import</span> SemanticConfig
-<span class="kw">from</span> semantic_context_engine.registry <span class="kw">import</span> Registry
-<span class="kw">from</span> semantic_context_engine.sources.duckdb <span class="kw">import</span> DuckDBSource
-
-<span class="kw">connection</span> = duckdb.connect(<span class="str">":memory:"</span>)
-<span class="kw">connection</span>.execute(<span class="str">"CREATE TABLE sales (order_id INTEGER, revenue DOUBLE)"</span>)
-<span class="kw">connection</span>.execute(<span class="str">"INSERT INTO sales VALUES (1, 25.0), (2, 40.0)"</span>)
-
-<span class="kw">objects</span> = [&#123;"key": "sales", "fqn": "main.sales"&#125;]
-<span class="kw">config</span> = SemanticConfig(&#123;
-    "namespace": "quickstart",
-    "source": &#123;"type": "duckdb"&#125;,
-    "objects": objects,
-    "storage": &#123;"uri": "memory://"&#125;,
-&#125;)
-<span class="kw">storage</span> = MemoryStorage()
-<span class="kw">engine</span> = SemanticEngine(
-    config,
-    registry=Registry(storage, config.namespace),
-    source=DuckDBSource(connection, objects),
-)
-
-<span class="kw">report</span> = engine.sync(publish=<span class="kw">True</span>)
-<span class="kw">connection</span>.close()
-
-<span class="kw">catalog</span> = load_view(storage, config.namespace).as_tool()
-<span class="kw">print</span>(report["status"], catalog()[<span class="str">"status"</span>])
-</code></pre>
+        <h2 id="workflow-title">A quick look at the workflow</h2>
+        <p>Publish once, then read the saved catalog without the source connection.</p>
+        <div class="code-window">
+          <div class="code-window__bar">
+            <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <span class="code-window__label">quickstart.py · excerpt</span>
+            <button class="copy-button" type="button" data-copy-text={workflowCode} data-copy-status="workflow-copy-status" aria-label="Copy Python excerpt">Copy</button>
           </div>
-          <div class="result">
-            <div class="bar"><span>OUTPUT &gt; published fresh</span><span>Offline / deterministic</span></div>
-            <div class="resultbody">
-              <h3>Published context, ready to inspect.</h3>
-              <div class="status">● FRESH &nbsp; / &nbsp; STORAGE-ONLY CONSUMPTION</div>
-              <pre>{JSON.stringify({status: "fresh", data: [{chave: "sales", tabela: "main.sales", descricao: ""}]}, null, 2)}</pre>
-              <div class="note">Observed excerpt from the offline quickstart. Version and override revision vary per run and are omitted here.</div>
-            </div>
-          </div>
-          <div class="workflow-actions">
-            <button id="copy-code" class="btn copy-code-btn" aria-label="Copy code" hidden>Copy code</button>
-            <span id="copy-status" class="copy-status" role="status"></span>
-          </div>
+          <Code code={workflowCode} lang="python" theme="github-dark-high-contrast" />
         </div>
+        <div class="console-output" aria-label="Example output">
+          <span class="console-output__label">Output</span>
+          <code>published fresh</code>
+        </div>
+        <p id="workflow-copy-status" class="copy-status" role="status" aria-live="polite"></p>
+        <a class="full-example-link" href={`${base}/docs/getting-started/#quickstart--offline-example`}>View the full tested example →</a>
       </div>
     </section>
 
@@ -148,18 +105,8 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
 
     <section class="section" id="evidence"><div class="eyebrow">02 / Evidence matters</div><div class="evidence"><div><h2>Valid SQL.<br><span>Incorrect answer.</span></h2><p>A naive sales-to-target join multiplies target records. Inspect the relationship evidence before aggregating.</p><a href="https://github.com/thallyssoares/semantic-context-engine/blob/main/examples/demo/run_vertical.py">Reproduce the synthetic fixture ↗</a></div><div class="numbers"><div class="number"><small>Independent target sum</small><strong>400</strong><p>150 + 250</p></div><div class="number warn"><small>Naive joined target sum</small><strong>700</strong><p>150 + 150 + 150 + 250</p></div></div><p class="evidence-note">Synthetic fixture, not a performance or accuracy benchmark. SCE does not automatically repair SQL or certify a generic pre-aggregation strategy.</p></div></section>
 
-<section id="documentation" class="section"><div class="wrapper"><h2>Documentation</h2><p>Start with <a href="/semantic-context-engine/docs/getting-started/">getting started</a>, explore <a href="/semantic-context-engine/docs/core-concepts/">core concepts</a>, <a href="/semantic-context-engine/docs/guides/">practical guides</a>, <a href="/semantic-context-engine/docs/application-integration/">application integration</a>, the <a href="/semantic-context-engine/docs/reference/">API reference</a>, and <a href="/semantic-context-engine/docs/trust/">trust and operations</a>, or read the <a href="https://github.com/thallyssoares/semantic-context-engine/blob/main/docs/consumer-guide.md">consumer guide</a>.</p></div></section>
 </main>
-  <footer id="footer">
-    <div class="wrapper">
-      <small>&copy; 2026 Semantic Context Engine. <a href="https://github.com/thallyssoares/semantic-context-engine">Repository</a>.</small>
-      <nav>
-        <a href="#documentation">Docs</a>
-        <a href="https://github.com/thallyssoares/semantic-context-engine/tree/main/examples">Examples</a>
-        <a href="https://github.com/thallyssoares/semantic-context-engine">GitHub</a>
-      </nav>
-    </div>
-  </footer>
+  <SiteFooter />
 
   <script is:inline src="/semantic-context-engine/js/main.js" defer></script>
 </body>
