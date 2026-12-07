@@ -19,7 +19,7 @@ connection.execute("INSERT INTO sales VALUES (1, 25.0), (2, 40.0)")
 connection.close()
 '''
 with tempfile.TemporaryDirectory(prefix='sce-website-example-') as directory:
-    for label, code in [('fixture', fixture), ('quickstart', examples[0]),
+    for label, code in [('fixture', fixture), ('quickstart', examples[0] + '''\nview = load_view(storage, config.namespace)\nassert isinstance(view.index(), list)\ndetail = view.detail(["sales"], columns=["revenue"])\nassert detail["disponivel"] is True\nassert detail["objetos"][0]["chave"] == "sales"\nassert "status" not in detail\nassert view.detail([])["disponivel"] is False\n'''),
                         ('persistent', examples[1] + '\nassert result["status"] == "fresh"\n')]:
         result = subprocess.run([sys.executable, '-c', code], cwd=directory,
                                 text=True, capture_output=True, timeout=60)

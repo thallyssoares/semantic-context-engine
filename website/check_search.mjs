@@ -18,7 +18,7 @@ await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
 try {
   const pagefind = await import(pathToFileURL(resolve(root, 'pagefind/pagefind.js')).href);
   await pagefind.options({ basePath: `http://127.0.0.1:${server.address().port}/pagefind/` });
-  for (const [query, expected] of [['overrides', '/docs/guides/'], ['payload', '/docs/reference/'], ['allowlisted', '/docs/core-concepts/'], ['migration', '/docs/consumer-guide-index/'], ['runtime-checked', '/docs/consumer-guide-index/']]) {
+  for (const [query, expected] of [['overrides', '/docs/guides/'], ['payload', '/docs/reference/'], ['allowlisted', '/docs/core-concepts/'], ['migration', '/docs/consumer-guide-index/'], ['runtime-checked', '/docs/consumer-guide-index/'], ['SemanticEngine.sync', '/docs/reference/semantic-engine-sync/'], ['RuntimeView.index', '/docs/reference/runtime-view-index/'], ['RuntimeView.detail', '/docs/reference/runtime-view-detail/'], ['RuntimeView.as_tool', '/docs/reference/runtime-view-as-tool/'], ['storage_from_uri', '/docs/reference/storage-from-uri/'], ['semantic overrides', '/docs/reference/cli-overrides/']]) {
     const response = await pagefind.search(query);
     const results = await Promise.all(response.results.map(result => result.data()));
     if (!results.some(result => result.url.includes(expected))) throw new Error(`Missing ${expected} in search for ${query}`);
