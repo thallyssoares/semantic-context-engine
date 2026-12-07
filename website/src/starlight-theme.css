@@ -1,0 +1,8 @@
+@font-face { font-family: 'SCE Sans'; src: url('/semantic-context-engine/fonts/ibm-plex-sans-400.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'SCE Sans'; src: url('/semantic-context-engine/fonts/ibm-plex-sans-700.woff2') format('woff2'); font-weight: 700; font-display: swap; }
+@font-face { font-family: 'SCE Display'; src: url('/semantic-context-engine/fonts/barlow-condensed-700.woff2') format('woff2'); font-weight: 700; font-display: swap; }
+@font-face { font-family: 'SCE Mono'; src: url('/semantic-context-engine/fonts/ibm-plex-mono-400.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+:root { --sl-font: 'SCE Sans', sans-serif; --sl-font-mono: 'SCE Mono', monospace; --sl-color-accent-low: #14254e; --sl-color-accent: #a9bfff; --sl-color-accent-high: #e3eaff; }
+:root[data-theme='light'] { --sl-color-accent-low: #e6ecff; --sl-color-accent: #083cc9; --sl-color-accent-high: #082078; --sl-color-white: #101315; --sl-color-black: #f7f5eb; }
+.sl-markdown-content h1, .sl-markdown-content h2, h1#_top { font-family: 'SCE Display', sans-serif; }
+.sidebar-content a[aria-current='page'] { border-inline-start: 3px solid #083cc9; }

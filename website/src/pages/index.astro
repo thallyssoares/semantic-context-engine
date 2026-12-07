@@ -15,22 +15,19 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
   <header class="hero">
     <div class="wrapper">
       <div class="logo">
-        <svg viewBox="0 0 100 30" aria-hidden="true">
-          <rect width="100" height="30" rx="4" fill="var(--paper)"/>
-          <polygon points="50,5 80,25 50,25 20,25" fill="var(--blue)"/>
-        </svg>
-        <span>SCE</span>
+        <svg viewBox="0 0 50 50" aria-hidden="true"><path d="M3 34 25 23 47 34 25 45Z" fill="#101315"/><path d="M3 23 25 12 47 23 25 34Z" fill="#a6a9ac"/><path d="M3 12 25 1 47 12 25 23Z" fill="#083cc9"/></svg><b>SCE</b>
+        <span>Semantic Context Engine</span>
       </div>
       <nav>
-        <ul>
-          <li><a href="#hero">Hero</a></li>
-          <li><a href="#quickstart">Workflow</a></li>
-          <li><a href="#catalog">Catalog</a></li>
-          <li><a href="#evidence">Evidence</a></li>
-          <li><a href="#footer">Footer</a></li>
+        <ul aria-label="Main">
+          <li><a href="#documentation">Docs</a></li>
+          <li><a href="#catalog">Concepts</a></li>
+          <li><a href="#workflow">Examples</a></li>
+          <li><a href="#documentation">API</a></li>
+          <li><a href="https://github.com/thallyssoares/semantic-context-engine">GitHub</a></li>
+          <li class="search"><a href="./docs/getting-started/?open-search=1">Search docs</a></li>
         </ul>
       </nav>
-      <a class="docs-search-link" href="/semantic-context-engine/docs/getting-started/?open-search=1">Search documentation</a>
     </div>
   </header>
 
@@ -38,97 +35,125 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
     <section id="hero" class="section">
       <div class="wrapper">
         <div class="hero-content">
-          <h1>Compile data into reusable semantic context</h1>
-          <p>Semantic Context Engine (SCE) is a Python library that compiles database metadata, optional model-generated semantic proposals, and measured relationship evidence into reusable, versioned catalogs.</p>
-          <div class="cta">
-            <a href="#quickstart" class="btn">Get started</a>
-            <a href="#documentation" class="btn">Documentation</a>
+          <h1>Compile data into<br>reusable semantic<br><em>context.</em></h1>
+          <p>A Python library that compiles database structure, optional semantic proposals and measured relationship evidence into versioned catalogs for AI applications.</p>
+          <div class="actions">
+            <a href="/semantic-context-engine/docs/getting-started/" class="btn primary">Get started →</a>
+            <a href="#documentation" class="btn">Read the docs</a>
+            <div class="install">
+              <code id="install">pip install 'semantic-context-engine[duckdb]==0.3.0a1'</code>
+              <button id="copy-install" class="copy" type="button" hidden>Copy</button><span id="install-status" role="status" aria-live="polite"></span>
+            </div>
           </div>
         </div>
-        <aside class="hero-illustration">
-          <svg class="hero-layers" viewBox="0 0 400 320" role="img" aria-label="Three layers: structural metadata, semantic proposals and relational evidence">
-            <title>Structural, semantic, relational compilation layers</title>
-            <g class="structural">
-              <polygon points="200,170 360,235 200,300 40,235" fill="#101315"/>
-            </g>
-            <g class="semantic">
-              <polygon points="200,100 360,165 200,230 40,165" fill="#A6A9AC" stroke="#101315" stroke-width="2"/>
-              <path d="M80 165 200 215 320 165 M120 145 240 195 M160 125 280 175" fill="none" stroke="#555A5F" stroke-width="2"/>
-            </g>
-            <g class="relational">
-              <polygon points="200,25 360,90 200,155 40,90" fill="#083CC9"/>
-              <path d="M115 92 190 65 270 95 208 122 115 92 M190 65 208 122" fill="none" stroke="#F7F5EB" stroke-width="2"/>
-              <circle cx="115" cy="92" r="4" fill="#F7F5EB"/><circle cx="190" cy="65" r="4" fill="#F7F5EB"/><circle cx="270" cy="95" r="4" fill="#F7F5EB"/><circle cx="208" cy="122" r="4" fill="#F7F5EB"/>
-            </g>
-            <g class="layer-guides" aria-hidden="true"><path d="M40 90 V235 M360 90 V235" pathLength="100" fill="none" stroke="#E76A1F" stroke-width="2" stroke-dasharray="5 5"/></g>
-          </svg>
-        </aside>
+        <aside class="hero-illustration"><svg class="hero-layers" viewBox="0 0 600 460" role="img" aria-label="Conceptual exploded diagram: structural schema at bottom, semantic proposals in the middle, measured relationships on top."><defs><pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="#70757a" stroke-width=".65"/></pattern><pattern id="bluegrid" width="22" height="22" patternUnits="userSpaceOnUse"><path d="M22 0H0V22" fill="none" stroke="#f7f5eb" stroke-opacity=".16" stroke-width=".6"/></pattern><clipPath id="topclip"><path d="M240 24 451 119 240 214 29 119Z"/></clipPath><clipPath id="midclip"><path d="M240 118 451 213 240 308 29 213Z"/></clipPath></defs><g opacity=".55" stroke="#c9c9c0" fill="none"><circle cx="240" cy="223" r="211"/><circle cx="240" cy="223" r="173"/><path d="M12 223H469M240 2V445M28 64 452 382M28 382 452 64"/><path d="M25 425H455M25 419V432M240 419V432M455 419V432"/></g>
+<g class="layer"><path d="M240 220 451 315 240 410 29 315Z" fill="#d7d8d3" stroke="#101315"/><g transform="matrix(1 .45 -1 .45 240 220)"><rect width="211" height="211" fill="url(#grid)"/><path d="M24 24H96V48H24ZM120 72H192V96H120ZM48 144H120V168H48Z" fill="#083cc9" opacity=".8"/><path d="M0 0H211V211H0Z" fill="none" stroke="#101315" stroke-width="1.2"/></g></g>
+<g class="layer l2"><path d="M240 118 451 213 240 308 29 213Z" fill="#f7f5eb" stroke="#101315"/><g clip-path="url(#midclip)" fill="none" stroke="#667078" stroke-width=".8"><path d="M8 200Q120 100 250 194T475 210M8 212Q120 112 250 206T475 222M8 224Q120 124 250 218T475 234M8 236Q120 136 250 230T475 246M8 248Q120 148 250 242T475 258M8 260Q120 160 250 254T475 270M8 272Q120 172 250 266T475 282M8 284Q120 184 250 278T475 294"/></g><g font-family="monospace" font-size="11" fill="#101315"><path d="M124 198H187M258 221H339M194 260H260" stroke="#101315"/><rect x="120" y="182" width="71" height="22" fill="#f7f5eb" stroke="#101315"/><text x="127" y="197">GRAIN</text><rect x="253" y="205" width="92" height="22" fill="#f7f5eb" stroke="#101315"/><text x="260" y="220">ROLE</text><rect x="189" y="244" width="87" height="22" fill="#f7f5eb" stroke="#101315"/><text x="196" y="259">FORMULA?</text></g></g>
+<g class="layer l3"><path d="M240 24 451 119 240 214 29 119Z" fill="#083cc9" stroke="#101315"/><g clip-path="url(#topclip)"><rect x="0" y="0" width="470" height="240" fill="url(#bluegrid)"/><g stroke="#f7f5eb" stroke-opacity=".42" fill="none"><path d="M25 90Q120 0 240 90T470 110M25 104Q120 14 240 104T470 124M25 118Q120 28 240 118T470 138M25 132Q120 42 240 132T470 152M25 146Q120 56 240 146T470 166"/></g></g><g fill="none" stroke="#f7f5eb" stroke-width="2"><path d="M112 119 188 76 258 128 340 91 383 133M188 76 212 170 258 128"/><path d="M258 128 383 133" stroke="#ffbc82" stroke-dasharray="5 5"/></g><g fill="#f7f5eb" stroke="#083cc9" stroke-width="1.5"><circle cx="112" cy="119" r="6"/><circle cx="188" cy="76" r="7"/><circle cx="258" cy="128" r="8"/><circle cx="340" cy="91" r="6"/><circle cx="383" cy="133" r="6"/><circle cx="212" cy="170" r="6"/></g></g>
+<g class="guides" stroke="#101315" fill="none" stroke-width="1"><path d="M29 119V315M451 119V315M240 214V410" stroke-dasharray="4 5"/><path d="M451 119H482M451 213H482M451 315H482"/><g fill="#101315" stroke="none"><rect x="478" y="115" width="8" height="8"/><rect x="478" y="209" width="8" height="8"/><rect x="478" y="311" width="8" height="8"/></g></g><g fill="#101315" font-family="monospace" font-size="12" font-weight="700"><text x="493" y="116">RELATIONAL</text><text x="493" y="132" font-size="10" font-weight="400">03 / EVIDENCE</text><text x="493" y="210">SEMANTIC</text><text x="493" y="226" font-size="10" font-weight="400">02 / PROPOSALS</text><text x="493" y="312">STRUCTURAL</text><text x="493" y="328" font-size="10" font-weight="400">01 / METADATA</text></g></svg><p>Conceptual · not measured data</p></aside>
       </div>
     </section>
 
-    <section id="quickstart" class="section">
+    <section id="workflow" class="workflow">
       <div class="wrapper">
         <h2>Real workflow — code and result</h2>
-        <p>Compile and publish once, then consume the catalog with <code>load_view</code> without the source database or a model.</p>
-        <div class="example-controls" hidden>
-          <div role="tablist" aria-label="Example view"><button type="button" role="tab" id="code-tab" aria-controls="code-panel" aria-selected="true">Code</button><button type="button" role="tab" id="result-tab" aria-controls="result-panel" aria-selected="false" tabindex="-1">Result</button></div>
-          <button type="button" id="copy-code">Copy code</button><span id="copy-status" role="status"></span>
+        <div class="workflow-container">
+          <div class="editor">
+            <div class="bar"><span># Example workflow</span><a href="https://thallyssoares.github.io/semantic-context-engine/docs/getting-started/">Full example ↗</a></div>
+            <pre><code id="example-code">{quickstart}</code></pre>
+          </div>
+          <div class="result">
+            <div class="bar"><span>OUTPUT &gt; published fresh</span><span>Offline / deterministic</span></div>
+            <div class="resultbody">
+              <h3>Published context, ready to inspect.</h3>
+              <div class="status">● FRESH &nbsp; / &nbsp; STORAGE-ONLY CONSUMPTION</div>
+              <pre>{JSON.stringify({status: "fresh", data: [{chave: "sales", tabela: "main.sales", descricao: ""}]}, null, 2)}</pre>
+              <div class="note">Observed excerpt from the offline quickstart. Version and override revision vary per run and are omitted here.</div>
+            </div>
+          </div>
+          <div class="workflow-actions">
+            <button id="copy-code" class="btn copy-code-btn" aria-label="Copy code" hidden>Copy code</button>
+            <span id="copy-status" class="copy-status" role="status"></span>
+          </div>
         </div>
-        <div id="code-panel"><pre><code id="example-code">{quickstart}</code></pre></div>
-        <div id="result-panel"><p>Expected: <code>published fresh</code>. This example intentionally uses deterministic compilation only.</p></div>
       </div>
     </section>
 
     <section id="catalog" class="section">
       <div class="wrapper">
-        <h2>Anatomy of a catalog</h2>
-        <ol>
-          <li>Structural metadata — inspect schema metadata and track changes</li>
-          <li>Semantic proposals — propose descriptions, roles, grain and formulas; record validation evidence and uncertainty</li>
-          <li>Relationship evidence — measure directional matching and join fanout; distinguish proposals from validated evidence</li>
-          <li>Published versioned artifact — apply human overrides, reuse unchanged evidence and publish versioned catalogs</li>
-        </ol>
-        <p>Measured evidence does not establish business definitions. Compilation uses the source and an optional model; consuming a published catalog uses storage.</p>
-      </div>
-    </section>
-
-    <section id="evidence" class="section">
-      <div class="wrapper">
-        <h2>Evidence matters</h2>
-        
-        <!-- Synthetic demo evidence visualization (MOTION.md) -->
-        <div class="synthetic-evidence" role="region" aria-label="700 vs 400 synthetic demo evidence">
-          <h3>Synthetic retail example — join behavior</h3>
+        <h2>Compilation architecture</h2>
+        <div class="architecture-strip">
+          <div class="step">
+            <svg viewBox="0 0 200 150" aria-hidden="true" role="img">
+              <g fill="#101315">
+                <rect x="20" y="20" width="160" height="110" rx="4"/>
+                <text x="100" y="85" text-anchor="middle" fill="#f7f5eb" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" letter-spacing="0.08em" text-transform="uppercase">STRUCTURAL</text>
+              </g>
+              <g fill="#083cc9">
+                <rect x="60" y="60" width="80" height="40" rx="2"/>
+                <text x="100" y="95" text-anchor="middle" fill="#f7f5eb" font-size="10" font-family="IBM Plex Mono, ui-monospace, monospace">01</text>
+              </g>
+            </svg>
+            <h3>Structural</h3>
+            <p>Inspect schema metadata and track metadata changes.</p>
+          </div>
           
-          <p>In the repository's synthetic retail example, a naive sales-to-target join repeats target records: the sum of targets after the join is <strong>700</strong>, while the independently computed reference sum is <strong>400</strong>.</p>
+          <div class="step">
+            <svg viewBox="0 0 200 150" aria-hidden="true" role="img">
+              <g fill="#A6A9AC">
+                <rect x="20" y="20" width="160" height="110" rx="4"/>
+                <text x="100" y="85" text-anchor="middle" fill="#101315" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" letter-spacing="0.08em" text-transform="uppercase">SEMANTIC</text>
+              </g>
+              <g fill="#083cc9">
+                <rect x="60" y="60" width="80" height="40" rx="2"/>
+                <text x="100" y="95" text-anchor="middle" fill="#f7f5eb" font-size="10">02</text>
+              </g>
+            </svg>
+            <h3>Semantic</h3>
+            <p>Propose descriptions, roles, grain and formulas with validation evidence and uncertainty.</p>
+          </div>
           
-          <!-- Accessible SVG diagram: target repetition in synthetic join -->
-          <svg class="target-repetition-diagram" viewBox="0 0 400 180" role="img" aria-labelledby="diagram-title diagram-desc">
-            <title id="diagram-title">Repeated targets in a synthetic join</title>
-            <desc id="diagram-desc">The independent sum of targets is 400. A naive join repeats target records, giving a sum of 700.</desc>
-            <rect x="10" y="10" width="170" height="155" fill="#F7F5EB"/>
-            <rect x="220" y="10" width="170" height="155" fill="#F7F5EB"/>
-            <text x="25" y="40" fill="#101315" font-size="14">Reference</text>
-            <text x="25" y="70" fill="#101315" font-size="24">400</text>
-            <text x="25" y="100" fill="#101315" font-size="12">Independent sum</text>
-            <text x="235" y="40" fill="#101315" font-size="14">Naive join</text>
-            <text x="235" y="70" fill="#101315" font-size="24">700</text>
-            <text x="235" y="100" fill="#101315" font-size="12">Repeated targets</text>
-            <path d="M25 120 H150 M235 120 H360" stroke="#083CC9" stroke-width="3"/>
-            <path class="repeated-targets" d="M235 132 H360 M235 144 H360" pathLength="100" stroke="#083CC9" stroke-width="3"/>
-            <path d="M185 85 H210 M202 77 L210 85 L202 93" fill="none" stroke="#F7F5EB" stroke-width="2"/>
-          </svg>
+          <div class="step">
+            <svg viewBox="0 0 200 150" aria-hidden="true" role="img">
+              <g fill="#F7B56D">
+                <rect x="20" y="20" width="160" height="110" rx="4"/>
+                <g fill="#101315">
+                  <rect x="40" y="40" width="120" height="80" rx="4"/>
+                  <text x="100" y="85" text-anchor="middle" fill="#f7f5eb" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10" letter-spacing="0.08em" text-transform="uppercase">03</text>
+                </g>
+              </g>
+              <g fill="#083cc9">
+                <rect x="80" y="80" width="40" height="40" rx="2"/>
+                <text x="100" y="105" text-anchor="middle" fill="#f7f5eb" font-size="10">03</text>
+              </g>
+            </svg>
+            <h3>Relational</h3>
+            <p>Measure directional matching, cardinality and fanout; distinguish proposals from validated evidence.</p>
+          </div>
           
-          <p class="disclaimer">Valid SQL is not necessarily a valid business answer. SCE exposes measured join behavior and uncertainty. It does not certify measure additivity, business formulas, or a generic pre-aggregation strategy.</p>
-          
-          <p>See <a href="https://github.com/thallyssoares/semantic-context-engine/blob/main/examples/demo/run_vertical.py">the offline demo</a> for the fixture and assertions.</p>
+          <div class="step">
+            <svg viewBox="0 0 200 150" aria-hidden="true" role="img">
+              <g fill="#181C20">
+                <rect x="20" y="20" width="160" height="110" rx="4"/>
+                <text x="100" y="85" text-anchor="middle" fill="#f7d6a6" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" letter-spacing="0.08em" text-transform="uppercase">PUBLICATION</text>
+              </g>
+              <g fill="#083cc9">
+                <rect x="60" y="60" width="80" height="40" rx="2"/>
+                <text x="100" y="95" text-anchor="middle" fill="#f7f5eb" font-size="10">04</text>
+              </g>
+            </svg>
+            <h3>Publication</h3>
+            <p>Apply human overrides, reuse unchanged evidence and publish versioned catalogs.</p>
+          </div>
         </div>
-        
+        <p>Measured evidence does not establish business definitions. Compilation uses the source and an optional model; consumption uses storage.</p>
       </div>
     </section>
-  </main>
 
-  <section id="documentation" class="section"><div class="wrapper"><h2>Documentation</h2><p>Start with <a href="/semantic-context-engine/docs/getting-started/">getting started</a>, explore <a href="/semantic-context-engine/docs/core-concepts/">core concepts</a>, <a href="/semantic-context-engine/docs/guides/">practical guides</a>, <a href="/semantic-context-engine/docs/application-integration/">application integration</a>, the <a href="/semantic-context-engine/docs/reference/">API reference</a>, and <a href="/semantic-context-engine/docs/trust/">trust and operations</a>, or read the <a href="https://github.com/thallyssoares/semantic-context-engine/blob/main/docs/consumer-guide.md">consumer guide</a>.</p></div></section>
+    <section class="section" id="evidence"><div class="eyebrow">02 / Evidence matters</div><div class="evidence"><div><h2>Valid SQL.<br><span>Incorrect answer.</span></h2><p>A naive sales-to-target join multiplies target records. Inspect the relationship evidence before aggregating.</p><a href="https://github.com/thallyssoares/semantic-context-engine/blob/main/examples/demo/run_vertical.py">Reproduce the synthetic fixture ↗</a></div><div class="numbers"><div class="number"><small>Independent target sum</small><strong>400</strong><p>150 + 250</p></div><div class="number warn"><small>Naive joined target sum</small><strong>700</strong><p>150 + 150 + 150 + 250</p></div></div><p class="evidence-note">Synthetic fixture, not a performance or accuracy benchmark. SCE does not automatically repair SQL or certify a generic pre-aggregation strategy.</p></div></section>
+
+<section id="documentation" class="section"><div class="wrapper"><h2>Documentation</h2><p>Start with <a href="/semantic-context-engine/docs/getting-started/">getting started</a>, explore <a href="/semantic-context-engine/docs/core-concepts/">core concepts</a>, <a href="/semantic-context-engine/docs/guides/">practical guides</a>, <a href="/semantic-context-engine/docs/application-integration/">application integration</a>, the <a href="/semantic-context-engine/docs/reference/">API reference</a>, and <a href="/semantic-context-engine/docs/trust/">trust and operations</a>, or read the <a href="https://github.com/thallyssoares/semantic-context-engine/blob/main/docs/consumer-guide.md">consumer guide</a>.</p></div></section>
+</main>
   <footer id="footer">
     <div class="wrapper">
       <small>&copy; 2026 Semantic Context Engine. <a href="https://github.com/thallyssoares/semantic-context-engine">Repository</a>.</small>
@@ -141,6 +166,5 @@ const quickstart = "import duckdb\nfrom semantic_context_engine import MemorySto
   </footer>
 
   <script is:inline src="/semantic-context-engine/js/main.js" defer></script>
-
 </body>
 </html>
