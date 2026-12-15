@@ -2,6 +2,7 @@
 import { getCollection, render } from 'astro:content';
 import { Image, getImage } from 'astro:assets';
 import { authors } from '../../data/blog-authors';
+import { readingTime } from '../../lib/blog';
 import BlogLayout from '../../layouts/BlogLayout.astro';
 import { categories, publishedArticles, relatedArticles } from '../../lib/blog';
 
@@ -20,8 +21,7 @@ const base = import.meta.env.BASE_URL;
 const canonical = article.canonicalUrl ?? new URL(`${base}blog/${article.slug}/`, Astro.site).href;
 const cover = await getImage({ src: article.cover });
 const imageUrl = new URL(cover.src, Astro.site).href;
-const words = (entry.body ?? '').replace(/```[\s\S]*?```/g, ' ').replace(/`[^`]*`/g, ' ').match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
-const readMinutes = Math.max(1, Math.ceil(words / 220));
+const readMinutes = readingTime(entry.body ?? '')
 const showToc = headings.filter(heading => heading.depth === 2 || heading.depth === 3).length >= 4;
 const shareUrl = encodeURIComponent(canonical);
 const shareTitle = encodeURIComponent(article.title);

@@ -2,7 +2,7 @@
 import { Image } from 'astro:assets';
 import BlogLayout from '../../layouts/BlogLayout.astro';
 import { authors } from '../../data/blog-authors';
-import { categories, publishedArticles } from '../../lib/blog';
+import { categories, publishedArticles, readingTime } from '../../lib/blog';
 const published = await publishedArticles();
 const featured = published.find(entry => entry.data.featured);
 const rest = published.filter(entry => entry !== featured);
@@ -20,9 +20,9 @@ const base = import.meta.env.BASE_URL;
         <p class="featured-article__eyebrow">Featured article</p>
         <h2><a href={`${base}blog/${featured.data.slug}/`}>{featured.data.title}</a></h2>
         <p>{featured.data.description}</p>
-        <p>{authors[featured.data.author].name} · <time datetime={featured.data.publicationDate}>{featured.data.publicationDate}</time></p>
+        <p>{authors[featured.data.author].name} · {categories.find(category => category.slug === featured.data.category)?.label} · <time datetime={featured.data.publicationDate}>{featured.data.publicationDate}</time> · {readingTime(featured.body ?? '')} min read</p>
       </div>
     </section>}
-    <ul>{rest.map(entry => <li><a href={`${base}blog/${entry.data.slug}/`}><Image src={entry.data.cover} alt={entry.data.coverAlt} /><h2>{entry.data.title}</h2></a><p>{entry.data.description}</p><p>{authors[entry.data.author].name} · <time datetime={entry.data.publicationDate}>{entry.data.publicationDate}</time></p></li>)}</ul>
+    <ul>{rest.map(entry => <li><a href={`${base}blog/${entry.data.slug}/`}><Image src={entry.data.cover} alt={entry.data.coverAlt} /><h2>{entry.data.title}</h2></a><p>{entry.data.description}</p><p>{categories.find(category => category.slug === entry.data.category)?.label} · {authors[entry.data.author].name} · <time datetime={entry.data.publicationDate}>{entry.data.publicationDate}</time> · {readingTime(entry.body ?? '')} min read</p></li>)}</ul>
   </>}
 </BlogLayout>
