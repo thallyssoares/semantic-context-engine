@@ -1,9 +1,9 @@
 name: Website Checks
 on:
   push:
-    paths: ['website/**', 'docs/consumer-guide.md', '.github/workflows/website-checks.yml']
+    paths: ['website/**', 'docs/consumer-guide.md', '.github/workflows/website-checks.yml', '.github/workflows/pages-deployment.yml']
   pull_request:
-    paths: ['website/**', 'docs/consumer-guide.md', '.github/workflows/website-checks.yml']
+    paths: ['website/**', 'docs/consumer-guide.md', '.github/workflows/website-checks.yml', '.github/workflows/pages-deployment.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,3 +28,4 @@ jobs:
       - run: node check_search.mjs
       - run: node check_pagefind_content.mjs
       - run: python3 check_examples.py
+      - run: python3 check_blog_draft_assets.py

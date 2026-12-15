@@ -1,0 +1,93 @@
+---
+import { getCollection, render } from 'astro:content';
+import { Image, getImage } from 'astro:assets';
+import { authors } from '../../data/blog-authors';
+import BlogLayout from '../../layouts/BlogLayout.astro';
+import { categories, publishedArticles, relatedArticles } from '../../lib/blog';
+
+export async function getStaticPaths() {
+  const entries = await getCollection('blog', entry => entry.data.draft === false);
+  return entries.map(entry => ({ params: { slug: entry.data.slug }, props: { entry } }));
+}
+
+const { entry } = Astro.props;
+const { Content, headings } = await render(entry);
+const article = entry.data;
+const author = authors[article.author];
+const category = categories.find(item => item.slug === article.category);
+const related = relatedArticles(entry, await publishedArticles());
+const base = import.meta.env.BASE_URL;
+const canonical = article.canonicalUrl ?? new URL(`${base}blog/${article.slug}/`, Astro.site).href;
+const cover = await getImage({ src: article.cover });
+const imageUrl = new URL(cover.src, Astro.site).href;
+const words = (entry.body ?? '').replace(/```[\s\S]*?```/g, ' ').replace(/`[^`]*`/g, ' ').match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
+const readMinutes = Math.max(1, Math.ceil(words / 220));
+const showToc = headings.filter(heading => heading.depth === 2 || heading.depth === 3).length >= 4;
+const shareUrl = encodeURIComponent(canonical);
+const shareTitle = encodeURIComponent(article.title);
+const docHref = `${base}docs/getting-started/`;
+const githubHref = 'https://github.com/thallyssoares/semantic-context-engine';
+const articleMeta = { title: article.title, description: article.description, canonical, imageUrl,
+  imageAlt: article.coverAlt, published: article.publicationDate, updated: article.updated, author };
+---
+
+<BlogLayout title={`${article.title} | SCE Engineering Blog`} description={article.description} articleMeta={articleMeta}>
+  <nav class="article-breadcrumbs" aria-label="Breadcrumb">
+    <ol>
+      <li><a href={`${base}blog/`}>Blog</a></li>
+      {category && <li><a href={`${base}blog/category/${category.slug}/`}>{category.label}</a></li>}
+      <li aria-current="page">{article.title}</li>
+    </ol>
+  </nav>
+
+  <article class="blog-article">
+    <header class="article-header">
+      {category && <p class="article-eyebrow">{category.label}</p>}
+      <h1>{article.title}</h1>
+      <p class="article-description">{article.description}</p>
+      <div class="article-byline">
+        <span>By <a href={author.url}>{author.name}</a></span>
+        <span><time datetime={article.publicationDate}>{new Date(`${article.publicationDate}T00:00:00Z`).toLocaleDateString('en', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })}</time></span>
+        {article.updated && <span>Updated <time datetime={article.updated}>{new Date(`${article.updated}T00:00:00Z`).toLocaleDateString('en', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })}</time></span>}
+        <span>{readMinutes} min read</span>
+      </div>
+      {article.tags.length > 0 && <ul class="article-tags" aria-label="Article tags">{article.tags.map(tag => <li>{tag}</li>)}</ul>}
+    </header>
+
+    <figure class="article-cover">
+      <Image src={article.cover} alt={article.coverAlt} widths={[720, 1080, 1440]} sizes="(max-width: 760px) 100vw, 72rem" />
+      {article.coverCaption && <figcaption>{article.coverCaption}</figcaption>}
+    </figure>
+
+    <div class="article-reading-layout">
+      {showToc && <nav class="article-toc" aria-label="Table of contents">
+        <h2>On this page</h2>
+        <ol>{headings.filter(heading => heading.depth === 2 || heading.depth === 3).map(heading => <li class:list={{ 'toc-subheading': heading.depth === 3 }}><a href={`#${heading.slug}`}>{heading.text}</a></li>)}</ol>
+      </nav>}
+      <div class="article-prose"><Content /></div>
+    </div>
+  </article>
+
+  {related.length > 0 && <section class="related-articles" aria-labelledby="related-title">
+    <h2 id="related-title">Related articles</h2>
+    <ul>{related.map(item => <li><a href={`${base}blog/${item.data.slug}/`}>{item.data.title}</a><p>{item.data.description}</p></li>)}</ul>
+  </section>}
+
+  <section class="article-resources" aria-label="Further resources">
+    <h2>Continue exploring</h2>
+    <p><a href={docHref}>Read the SCE documentation</a> or <a href={githubHref}>browse the project on GitHub</a>.</p>
+  </section>
+  <nav class="article-share" aria-label="Share this article">
+    <a href={`https://www.linkedin.com/sharing/share-offsite/?url=${shareUrl}`} rel="noopener noreferrer">Share on LinkedIn</a>
+    <a href={`https://twitter.com/intent/tweet?url=${shareUrl}&text=${shareTitle}`} rel="noopener noreferrer">Share on X</a>
+    <button type="button" data-copy-canonical={canonical}>Copy link</button>
+    <span class="copy-status" aria-live="polite"></span>
+  </nav>
+  <script is:inline>
+    document.querySelectorAll('[data-copy-canonical]').forEach(button => button.addEventListener('click', async () => {
+      const status = button.parentElement?.querySelector('.copy-status');
+      try { await navigator.clipboard.writeText(button.getAttribute('data-copy-canonical') || location.href); if (status) status.textContent = 'Link copied.'; }
+      catch { if (status) status.textContent = 'Copy is unavailable. Select the article URL in your browser address bar.'; }
+    }));
+  </script>
+</BlogLayout>
