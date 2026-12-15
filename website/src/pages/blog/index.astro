@@ -14,7 +14,15 @@ const base = import.meta.env.BASE_URL;
   <p>Articles on semantic context, analytical AI, and reproducible engineering.</p>
   <nav aria-label="Blog categories"><ul>{categories.map(category => <li><a href={`${base}blog/category/${category.slug}/`}>{category.label}</a></li>)}</ul></nav>
   {published.length === 0 ? <p>No articles published yet.</p> : <>
-    {featured && <section aria-label="Featured article"><a href={`${base}blog/${featured.data.slug}/`}><Image src={featured.data.cover} alt={featured.data.coverAlt} /><h2>{featured.data.title}</h2></a><p>{featured.data.description}</p><p>{authors[featured.data.author].name} · <time datetime={featured.data.publicationDate}>{featured.data.publicationDate}</time></p></section>}
+    {featured && <section class="featured-article" aria-label="Featured article">
+      <a class="featured-article__cover" href={`${base}blog/${featured.data.slug}/`} aria-label={`Read ${featured.data.title}`}><Image src={featured.data.cover} alt={featured.data.coverAlt} /></a>
+      <div class="featured-article__copy">
+        <p class="featured-article__eyebrow">Featured article</p>
+        <h2><a href={`${base}blog/${featured.data.slug}/`}>{featured.data.title}</a></h2>
+        <p>{featured.data.description}</p>
+        <p>{authors[featured.data.author].name} · <time datetime={featured.data.publicationDate}>{featured.data.publicationDate}</time></p>
+      </div>
+    </section>}
     <ul>{rest.map(entry => <li><a href={`${base}blog/${entry.data.slug}/`}><Image src={entry.data.cover} alt={entry.data.coverAlt} /><h2>{entry.data.title}</h2></a><p>{entry.data.description}</p><p>{authors[entry.data.author].name} · <time datetime={entry.data.publicationDate}>{entry.data.publicationDate}</time></p></li>)}</ul>
   </>}
 </BlogLayout>
