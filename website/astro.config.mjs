@@ -1,11 +1,59 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import sitemap from '@astrojs/sitemap';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
+
+// Read the content collection's own metadata so the generated sitemap can
+// omit only local article routes whose declared canonical points elsewhere.
+// This stays data-driven as articles are added or removed.
+const blogRoot = fileURLToPath(new URL('./src/content/blog/', import.meta.url));
+const blogEntries = [];
+function collectBlogEntries(directory) {
+  let items;
+  try {
+    items = readdirSync(directory, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const item of items) {
+    const path = join(directory, item.name);
+    if (item.isDirectory()) collectBlogEntries(path);
+    else if (item.isFile() && item.name === 'index.md') {
+      const source = readFileSync(path, 'utf8');
+      const match = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+      if (!match) throw new Error(`Blog article has no valid frontmatter: ${path}`);
+      blogEntries.push(parse(match[1]));
+    }
+  }
+}
+collectBlogEntries(blogRoot);
+
+const publicOrigin = 'https://thallyssoares.github.io';
+const projectBase = '/semantic-context-engine/';
+const canonicalSitemap = sitemap({
+  filter(pageUrl) {
+    const page = new URL(pageUrl);
+    if (page.origin !== publicOrigin || !page.pathname.startsWith(projectBase + 'blog/')) return true;
+    const localPath = page.pathname.slice(projectBase.length);
+    const match = localPath.match(/^blog\/([^/]+)\/$/);
+    if (!match) return true;
+    const article = blogEntries.find(entry => entry?.slug === match[1] && entry?.draft === false);
+    if (!article?.canonicalUrl) return true;
+    const ownCanonical = new URL(`${projectBase}blog/${article.slug}/`, publicOrigin).href;
+    return new URL(article.canonicalUrl).href === ownCanonical;
+  }
+});
 
 export default defineConfig({
-  site: 'https://thallyssoares.github.io',
-  base: '/semantic-context-engine/',
+  site: publicOrigin,
+  base: projectBase,
   output: 'static',
-  integrations: [starlight({
+  integrations: [canonicalSitemap, starlight({
+    components: { Header: './src/components/DocsHeader.astro' },
     customCss: ['./src/starlight-theme.css'],
     title: 'Semantic Context Engine',
     logo: { src: './src/assets/site-mark.svg' },

@@ -1,0 +1,17 @@
+---
+import { Image } from 'astro:assets';
+import BlogLayout from '../../../layouts/BlogLayout.astro';
+import { authors } from '../../../data/blog-authors';
+import { categories, publishedArticles, readingTime } from '../../../lib/blog';
+export function getStaticPaths() {
+  return categories.map(category => ({ params: { category: category.slug }, props: { category } }));
+}
+const { category } = Astro.props;
+const published = (await publishedArticles()).filter(entry => entry.data.category === category.slug);
+const base = import.meta.env.BASE_URL;
+---
+<BlogLayout title={`${category.label} | SCE Engineering Blog`}>
+  <nav aria-label="Breadcrumb"><a href={`${base}blog/`}>Blog</a></nav>
+  <h1>{category.label}</h1>
+  {published.length === 0 ? <p>No articles published yet.</p> : <ul>{published.map(entry => <li><a href={`${base}blog/${entry.data.slug}/`}><Image src={entry.data.cover} alt={entry.data.coverAlt} /><h2>{entry.data.title}</h2></a><p>{entry.data.description}</p><time datetime={entry.data.publicationDate}>{entry.data.publicationDate}</time> · {authors[entry.data.author].name} · {readingTime(entry.body ?? '')} min read</li>)}</ul>}
+</BlogLayout>
